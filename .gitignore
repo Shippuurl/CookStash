@@ -1,0 +1,44 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Dependencies & build
+node_modules
+dist
+dist-ssr
+*.local
+!deploy/fail2ban/*.local
+__pycache__/
+*.py[cod]
+.venv/
+
+# Runtime SQLite database & local overrides (never commit personal data)
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-*
+*.mmdb
+*.backup
+.challenge_secret
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

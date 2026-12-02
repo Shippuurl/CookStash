@@ -1,0 +1,32 @@
+services:
+  studio-bom-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: studio-bom-api
+    ports:
+      - "${STUDIO_PORT:-8160}:8160"
+    volumes:
+      - ./backend/data:/app/data
+    environment:
+      - STUDIO_DB_PATH=/app/data/studio.db
+      - STUDIO_STATIC_DIR=/app/static
+      - STUDIO_SITE_NAME=${STUDIO_SITE_NAME:-CookStash}
+      - STUDIO_DEPLOYMENT_PROFILE=${STUDIO_DEPLOYMENT_PROFILE:-community}
+      - STUDIO_REGISTRATION_MODE=${STUDIO_REGISTRATION_MODE:-invite_only}
+      - STUDIO_ANTI_BOT_MODE=${STUDIO_ANTI_BOT_MODE:-standard}
+      - STUDIO_CHALLENGE_SECRET=${STUDIO_CHALLENGE_SECRET:-}
+      - STUDIO_REQUIRE_EMAIL=${STUDIO_REQUIRE_EMAIL:-0}
+      - STUDIO_GEOLITE2_COUNTRY_DB=${STUDIO_GEOLITE2_COUNTRY_DB:-/app/data/GeoLite2-Country.mmdb}
+      - STUDIO_GEOLITE2_ASN_DB=${STUDIO_GEOLITE2_ASN_DB:-/app/data/GeoLite2-ASN.mmdb}
+      - STUDIO_GEO_BLOCK_COUNTRIES=${STUDIO_GEO_BLOCK_COUNTRIES:-}
+      - STUDIO_GEO_CHALLENGE_COUNTRIES=${STUDIO_GEO_CHALLENGE_COUNTRIES:-}
+      - STUDIO_ALLOW_REGISTER=${STUDIO_ALLOW_REGISTER:-1}
+      - STUDIO_REGISTER_INVITE_CODE=${STUDIO_REGISTER_INVITE_CODE:-}
+      - STUDIO_CORS_ORIGINS=${STUDIO_CORS_ORIGINS:-*}
+      - STUDIO_INIT_ADMIN_USER=${STUDIO_INIT_ADMIN_USER:-}
+      - STUDIO_INIT_ADMIN_PASS=${STUDIO_INIT_ADMIN_PASS:-}
+      - TZ=Asia/Shanghai
+      - HTTP_PROXY=${HTTP_PROXY:-}
+      - HTTPS_PROXY=${HTTPS_PROXY:-}
+    restart: unless-stopped

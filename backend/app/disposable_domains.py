@@ -1,0 +1,315 @@
+"""
+Disposable / Temporary Email Domain Blocklist & Validator.
+- Built-in curated set covering major international & Chinese throwaway email services.
+- Automatically merges custom domains from STUDIO_DISPOSABLE_DOMAINS_FILE (/app/data/disposable_domains.txt).
+- Checks exact domain match AND parent domain match (e.g. sub.mailinator.com).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24}$")
+
+CUSTOM_BLOCKLIST_PATH = Path(
+    os.environ.get("STUDIO_DISPOSABLE_DOMAINS_FILE", "/app/data/disposable_domains.txt")
+)
+
+BUILTIN_DISPOSABLE_DOMAINS: frozenset[str] = frozenset(
+    {
+        # Global high-volume throwaway providers
+        "10minutemail.com",
+        "10minutemail.net",
+        "10minutemail.org",
+        "10minutemail.co.uk",
+        "10minemail.com",
+        "20minutemail.com",
+        "20minutemail.it",
+        "33mail.com",
+        "anonbox.net",
+        "anonymbox.com",
+        "burnermail.io",
+        "discard.email",
+        "discardmail.com",
+        "discardmail.de",
+        "dispostable.com",
+        "dodgeit.com",
+        "dodgit.com",
+        "dropmail.me",
+        "emailondeck.com",
+        "emltmp.com",
+        "fakeinbox.com",
+        "fakemail.net",
+        "fakemailgenerator.com",
+        "fastacura.com",
+        "getairmail.com",
+        "getnada.com",
+        "grr.la",
+        "guerrillamail.biz",
+        "guerrillamail.com",
+        "guerrillamail.de",
+        "guerrillamail.info",
+        "guerrillamail.net",
+        "guerrillamail.org",
+        "guerrillamailblock.com",
+        "harakirimail.com",
+        "imgof.com",
+        "inboxalias.com",
+        "inboxbear.com",
+        "inboxkitten.com",
+        "incognitomail.org",
+        "instant-mail.de",
+        "jetable.org",
+        "junkmail.com",
+        "kasmail.com",
+        "klzlk.com",
+        "kurzepost.de",
+        "lhsdv.com",
+        "lortemail.dk",
+        "mail-temporaire.fr",
+        "mail.tm",
+        "mail.gw",
+        "mailcatch.com",
+        "maildrop.cc",
+        "mailexpire.com",
+        "mailforspam.com",
+        "mailhazard.com",
+        "mailinator.com",
+        "mailinator.net",
+        "mailinator.org",
+        "mailinator2.com",
+        "mailmetrash.com",
+        "mailmoat.com",
+        "mailnesia.com",
+        "mailnull.com",
+        "mailsac.com",
+        "mailshell.com",
+        "mailsiphon.com",
+        "mailtemp.info",
+        "mailtothis.com",
+        "mintemail.com",
+        "moakt.com",
+        "moakt.cc",
+        "moakt.ws",
+        "mohmal.com",
+        "mohmal.im",
+        "mohmal.in",
+        "mt2014.com",
+        "mt2015.com",
+        "mytemp.email",
+        "mytrashmail.com",
+        "nada.email",
+        "nada.ltd",
+        "no-spam.ws",
+        "noclickemail.com",
+        "nogmailspam.info",
+        "nomail.xl.cx",
+        "nospam.ze.tc",
+        "nospam4.us",
+        "nowmymail.com",
+        "objectmail.com",
+        "oneoffemail.com",
+        "onewaymail.com",
+        "oopi.org",
+        "opayq.com",
+        "pokemail.net",
+        "proxymail.eu",
+        "putthisinyourspamdatabase.com",
+        "quickinbox.com",
+        "rcpt.at",
+        "recode.me",
+        "rppkn.com",
+        "rtrtr.com",
+        "s0ny.net",
+        "safe-mail.net",
+        "selfdestructingmail.com",
+        "sharklasers.com",
+        "shieldemail.com",
+        "shiftmail.com",
+        "shortmail.net",
+        "sibmail.com",
+        "skeefmail.com",
+        "slaskpost.se",
+        "slipry.net",
+        "slopsbox.com",
+        "smellfear.com",
+        "snakemail.com",
+        "sneakemail.com",
+        "sofort-mail.de",
+        "sogetthis.com",
+        "soodonims.com",
+        "spam.la",
+        "spam4.me",
+        "spamavert.com",
+        "spambob.com",
+        "spambog.com",
+        "spambog.de",
+        "spambog.ru",
+        "spambox.us",
+        "spamcannon.com",
+        "spamcero.com",
+        "spamcon.org",
+        "spamcorptastic.com",
+        "spamcowboy.com",
+        "spamday.com",
+        "spamex.com",
+        "spamfree24.org",
+        "spamgourmet.com",
+        "spamherelots.com",
+        "spamhereplease.com",
+        "spamhole.com",
+        "spaml.com",
+        "spammotel.com",
+        "spamobox.com",
+        "spamspot.com",
+        "spamthis.co.uk",
+        "spamtroll.net",
+        "superrito.com",
+        "suremail.info",
+        "teleworm.us",
+        "temp-mail.io",
+        "temp-mail.org",
+        "temp-mail.ru",
+        "tempail.com",
+        "tempalias.com",
+        "tempe-mail.com",
+        "tempemail.biz",
+        "tempemail.com",
+        "tempemail.net",
+        "tempinbox.co.uk",
+        "tempinbox.com",
+        "tempmail.de",
+        "tempmail.eu",
+        "tempmail.it",
+        "tempmail.net",
+        "tempmail.org",
+        "tempmail.plus",
+        "tempmail.us",
+        "tempmail2.com",
+        "tempmailaddress.com",
+        "tempmailer.com",
+        "tempmailer.de",
+        "tempmailo.com",
+        "tempomail.fr",
+        "temporarily.de",
+        "temporaryemail.net",
+        "temporaryforwarding.com",
+        "temporaryinbox.com",
+        "temporarymailaddress.com",
+        "thankyou2010.com",
+        "thisisnotmyrealemail.com",
+        "throwam.com",
+        "throwawayemailaddress.com",
+        "throwawaymail.com",
+        "tmail.ws",
+        "tmailinator.com",
+        "tmpmail.net",
+        "tmpmail.org",
+        "tradermail.info",
+        "trash-amil.com",
+        "trash-mail.at",
+        "trash-mail.com",
+        "trash-mail.de",
+        "trash2009.com",
+        "trashdevil.com",
+        "trashemail.de",
+        "trashmail.at",
+        "trashmail.com",
+        "trashmail.de",
+        "trashmail.me",
+        "trashmail.net",
+        "trashmail.org",
+        "trashmail.ws",
+        "trashmailer.com",
+        "trashymail.com",
+        "trbvm.com",
+        "trickmail.net",
+        "tyldd.com",
+        "uggsrock.com",
+        "upliftnow.com",
+        "venompen.com",
+        "veryrealemail.com",
+        "viditag.com",
+        "viewcastmedia.com",
+        "wegwerfadresse.de",
+        "wegwerfemail.com",
+        "wegwerfemail.de",
+        "wegwerfmail.de",
+        "wegwerfmail.net",
+        "wegwerfmail.org",
+        "wh4f.org",
+        "whyspam.me",
+        "willselfdestruct.com",
+        "wuzup.net",
+        "wuzupmail.net",
+        "yopmail.com",
+        "yopmail.fr",
+        "yopmail.net",
+        "yuurok.com",
+        "zehnminutenmail.de",
+        "zippymail.info",
+        "zoaxe.com",
+        # Chinese / regional disposable email services
+        "027168.com",
+        "24hourmail.com",
+        "bccto.me",
+        "chacuo.net",
+        "chaichuang.com",
+        "disbox.net",
+        "disbox.org",
+        "linshi-email.com",
+        "linshiyouxiang.net",
+        "m21.cc",
+        "mail.bccto.me",
+        "mvrht.com",
+        "mvrht.net",
+        "nwytg.com",
+        "nwytg.net",
+        "oiizz.com",
+        "rootfest.net",
+        "snapmail.cc",
+        "tmpmail.cn",
+        "uooos.com",
+        "yomail.info",
+        "zmail.com.cn",
+    }
+)
+
+
+def load_disposable_domains() -> set[str]:
+    domains = set(BUILTIN_DISPOSABLE_DOMAINS)
+    if CUSTOM_BLOCKLIST_PATH.is_file():
+        try:
+            for line in CUSTOM_BLOCKLIST_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+                d = line.strip().lower().lstrip("@.")
+                if d and not d.startswith("#") and "." in d:
+                    domains.add(d)
+        except OSError:
+            pass
+    return domains
+
+
+def validate_email_not_disposable(email: str, *, required: bool = False) -> str:
+    """
+    Validate email syntax and block known temporary/disposable domains
+    (including subdomains of blocked providers).
+    Returns normalized lowercase email or "" if optional & empty.
+    """
+    cleaned = (email or "").strip().lower()
+    if not cleaned:
+        if required:
+            raise ValueError("请填写有效邮箱地址")
+        return ""
+    if len(cleaned) > 254 or not EMAIL_RE.fullmatch(cleaned):
+        raise ValueError("邮箱格式无效")
+
+    domain = cleaned.rsplit("@", 1)[-1].rstrip(".")
+    blocked = load_disposable_domains()
+    parts = domain.split(".")
+    for i in range(len(parts) - 1):
+        candidate = ".".join(parts[i:])
+        if candidate in blocked:
+            raise ValueError(f"不支持使用临时/一次性邮箱域名（{domain}），请使用常用邮箱")
+    return cleaned

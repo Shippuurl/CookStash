@@ -1,0 +1,14 @@
+# Fail2Ban jail for CookStash edge abuse protection
+# Install to: /etc/fail2ban/jail.d/cookstash.local
+
+[cookstash-abuse]
+enabled  = true
+backend  = pyinotify
+port     = http,https
+filter   = cookstash-abuse
+logpath  = /var/log/nginx/cookstash-access.log
+           /var/log/nginx/cookstash-error.log
+ignoreip = 127.0.0.1/8 ::1
+maxretry = 15
+findtime = 300
+bantime  = 1800

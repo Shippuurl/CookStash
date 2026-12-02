@@ -1,0 +1,27 @@
+# Self-hosted Caddy v2 template for CookStash (auto Let's Encrypt HTTPS)
+stash.example.com {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    request_body {
+        max_size 12MB
+    }
+
+    log {
+        output file /var/log/caddy/cookstash-access.log {
+            roll_size 20mb
+            roll_keep 5
+        }
+        format json
+    }
+
+    reverse_proxy 127.0.0.1:8160 {
+        header_up X-Real-IP {remote_host}
+    }
+}

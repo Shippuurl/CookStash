@@ -1,0 +1,766 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AppSidebar, type ProfilePatchPayload } from '@/components/app-sidebar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
+import {
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+} from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { BoardsView } from '@/components/views/boards-view'
+import { BomInventoryView } from '@/components/views/bom-inventory-view'
+import { FootprintsView } from '@/components/views/footprints-view'
+
+import { LoginView } from '@/components/views/login-view'
+import { OverviewView } from '@/components/views/overview-view'
+import { ProcurementView } from '@/components/views/procurement-view'
+import type {
+  BoardBomLine,
+  BomVersion,
+  MaterialPlanLine,
+  PurchaseReceipt,
+  BoardDesignItem,
+  BoardMarketInsight,
+  BomInventoryItem,
+  StockAdjustment,
+  StockAdjustmentRecord,
+  BomUploadBatch,
+  FootprintItem,
+  GatewayStatus,
+  NavSection,
+  PriceHistoryPoint,
+  PublishDemandResult,
+  PurchaseRequestItem,
+  StudioMember,
+} from '@/types/studio'
+
+import {
+  apiJson,
+  clearStoredToken,
+  getStoredToken,
+  PENDING_INVITE_KEY,
+  resolveApiUrl,
+  setStoredToken,
+} from '@/lib/api'
+import { LanguageToggle, useI18n } from '@/lib/i18n'
+import { CatalogView } from '@/components/views/catalog-view'
+import { FriendsView } from '@/components/views/friends-view'
+import { MarketView } from '@/components/views/market-view'
+import { PcbPlazaView } from '@/components/views/pcb-plaza-view'
+import { SettingsView } from '@/components/views/settings-view'
+import { VaultView } from '@/components/views/vault-view'
+
+const SECTION_KEY = 'studio_active_section'
+
+const SECTION_TITLES: Record<NavSection, { en: string; zh: string }> = {
+  overview: { en: 'Overview', zh: '工作台总览' },
+  bom: { en: 'Inventory', zh: 'BOM 与个人库存' },
+  catalog: { en: 'LCSC Catalog', zh: '立创元件目录' },
+  footprints: { en: 'Footprints', zh: '封装库管理' },
+  boards: { en: 'Boards', zh: '历史板子' },
+  plaza: { en: 'PCB Plaza', zh: 'PCB 广场' },
+  procurement: { en: 'Procurement', zh: '待确认采购' },
+  market: { en: 'Stash Market', zh: '料场' },
+  vault: { en: 'Shared Stashes', zh: '共享料库与配单' },
+  friends: { en: 'Friends & Card', zh: '好友与名片' },
+  settings: { en: 'Settings', zh: '设置与云备份' },
+}
+
+const resourceNames = {
+  members: { en: 'Members', zh: '成员' },
+  bom: { en: 'Inventory', zh: '库存' },
+  batches: { en: 'Batches', zh: '入库批次' },
+  footprints: { en: 'Footprints', zh: '封装' },
+  boards: { en: 'Boards', zh: '板卡' },
+  insights: { en: 'Market quotes', zh: '市场行情' },
+  procurement: { en: 'Procurement', zh: '采购' },
+} as const
+type Resource = keyof typeof resourceNames
+const sectionResources: Partial<Record<NavSection, Resource[]>> = {
+  overview: ['bom', 'batches', 'footprints', 'boards'], bom: ['members', 'bom'],
+  footprints: ['footprints'], boards: ['boards', 'bom', 'insights'], plaza: ['boards'],
+  procurement: ['procurement'], market: ['procurement'],
+}
+
+export function App() {
+  const { tr, t } = useI18n()
+  // Capture shared vault invite link (?invite=...) before login
+  const [hasInviteParam] = useState<boolean>(() => {
+    const inv = new URLSearchParams(window.location.search).get('invite')
+    if (inv && inv.trim()) {
+      sessionStorage.setItem(PENDING_INVITE_KEY, inv.trim())
+      window.history.replaceState({}, '', window.location.pathname)
+      return true
+    }
+    return Boolean(sessionStorage.getItem(PENDING_INVITE_KEY))
+  })
+
+  const [serverRev, setServerRev] = useState(0)
+  const [token, setToken] = useState<string | null>(() => getStoredToken())
+  const [currentMember, setCurrentMember] = useState<StudioMember | null>(null)
+  const [authChecking, setAuthChecking] = useState<boolean>(() =>
+    Boolean(getStoredToken())
+  )
+
+  const [activeSection, setActiveSectionState] = useState<NavSection>(() => {
+    if (hasInviteParam) return 'vault'
+    const saved = localStorage.getItem(SECTION_KEY)
+    return saved && saved in SECTION_TITLES ? (saved as NavSection) : 'overview'
+  })
+  const setActiveSection = useCallback((section: NavSection) => {
+    localStorage.setItem(SECTION_KEY, section)
+    setActiveSectionState(section)
+  }, [])
+  const [catalogQuery, setCatalogQuery] = useState('')
+  const [members, setMembers] = useState<StudioMember[]>([])
+  const [bomItems, setBomItems] = useState<BomInventoryItem[]>([])
+  const [uploadBatches, setUploadBatches] = useState<BomUploadBatch[]>([])
+  const [footprints, setFootprints] = useState<FootprintItem[]>([])
+  const [boards, setBoards] = useState<BoardDesignItem[]>([])
+  const [marketInsights, setMarketInsights] = useState<BoardMarketInsight[]>([])
+  const [procurementItems, setProcurementItems] = useState<PurchaseRequestItem[]>([])
+  const [gateway, setGateway] = useState<GatewayStatus | null>(null)
+  const [syncError, setSyncError] = useState('')
+  const [quoteRevision, setQuoteRevision] = useState('')
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [backendOnline, setBackendOnline] = useState(false)
+
+  const [resourceState, setResourceState] = useState<Partial<Record<Resource, 'loading' | 'error'>>>({})
+  const requestIds = useRef<Partial<Record<Resource, number>>>({})
+  const refreshStudioData = useCallback(async (authToken: string, resources: Resource[]) => {
+    async function load<T>(path: string, save: (data: T) => void, current: () => boolean) {
+      const data = await apiJson<T>(`/studio/api/${path}`, undefined, authToken)
+      if (current()) save(data)
+    }
+    const tasks: Record<Resource, (current: () => boolean) => Promise<void>> = {
+      members: current => load<StudioMember[]>('members', setMembers, current),
+      bom: current => load<BomInventoryItem[]>('bom', setBomItems, current),
+      batches: current => load<BomUploadBatch[]>('batches', setUploadBatches, current),
+      footprints: current => load<FootprintItem[]>('footprints', setFootprints, current),
+      boards: current => load<BoardDesignItem[]>('boards', setBoards, current),
+      insights: current => load<BoardMarketInsight[]>('boards/market-insights', setMarketInsights, current),
+      procurement: current => load<PurchaseRequestItem[]>('procurement', setProcurementItems, current),
+    }
+    await Promise.all(resources.map(async key => {
+      const id = (requestIds.current[key] ?? 0) + 1
+      requestIds.current[key] = id
+      const current = () => requestIds.current[key] === id && getStoredToken() === authToken
+      setResourceState(prev => ({ ...prev, [key]: 'loading' }))
+      try {
+        await tasks[key](current)
+        if (!current()) return
+        setResourceState(prev => ({ ...prev, [key]: undefined }))
+      } catch (err) {
+        if (!current()) return
+        if ((err as { status?: number }).status === 401) {
+          clearStoredToken()
+          setToken(null)
+          setCurrentMember(null)
+        }
+        setResourceState(prev => ({ ...prev, [key]: 'error' }))
+      }
+    }))
+  }, [])
+
+  useEffect(() => {
+    if (!token) {
+      setAuthChecking(false)
+      return
+    }
+    let active = true
+    setAuthChecking(true)
+    void apiJson<StudioMember>('/studio/api/auth/me', undefined, token)
+      .then(member => { if (active) setCurrentMember(member) })
+      .catch(err => {
+        if (!active) return
+        if (err.status === 401) {
+          clearStoredToken()
+          setToken(null)
+          setCurrentMember(null)
+        }
+      })
+      .finally(() => { if (active) setAuthChecking(false) })
+    void apiJson<{ ok: boolean }>('/studio/api/health')
+      .then(h => { if (active) setBackendOnline(h.ok) })
+      .catch(() => { if (active) setBackendOnline(false) })
+    return () => {
+      active = false
+    }
+  }, [token, serverRev])
+
+  useEffect(() => {
+    if (token && currentMember) void refreshStudioData(token, sectionResources[activeSection] ?? [])
+  }, [token, currentMember, activeSection, refreshStudioData])
+
+  useEffect(() => {
+    if (!token || !currentMember || !['bom', 'overview', 'boards'].includes(activeSection)) return
+    let active = true
+    let timer = 0
+    let revision: string | undefined
+    async function poll() {
+      try {
+        const result = await apiJson<GatewayStatus>('/studio/api/jlc/gateway', undefined, token)
+        if (!active) return
+        setGateway(result)
+        const updated = result.lastSync?.syncedAt ?? ''
+        if (updated && updated !== revision) {
+          setQuoteRevision(updated)
+          await refreshStudioData(token!, activeSection === 'boards' ? ['bom', 'insights'] : ['bom'])
+        }
+        revision = updated
+      } catch {
+        if (active) setGateway(null)
+      } finally {
+        if (active) timer = window.setTimeout(poll, 10000)
+      }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [token, currentMember, activeSection, refreshStudioData])
+
+  function handleServerChanged() {
+    const nextTok = getStoredToken()
+    setCurrentMember(null)
+    setBomItems([])
+    setBoards([])
+    setMarketInsights([])
+    setProcurementItems([])
+    setToken(nextTok)
+    setAuthChecking(Boolean(nextTok))
+    setServerRev((r) => r + 1)
+  }
+
+  function handleLoggedIn(newToken: string, member: StudioMember) {
+    setStoredToken(newToken)
+    setToken(newToken)
+    setCurrentMember(member)
+    setBackendOnline(true)
+    if (sessionStorage.getItem(PENDING_INVITE_KEY)) {
+      setActiveSection('vault')
+    }
+  }
+
+  async function handleLogout() {
+    if (token) {
+      await fetch(resolveApiUrl('/studio/api/auth/logout'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined)
+    }
+    clearStoredToken()
+    setToken(null)
+    setCurrentMember(null)
+  }
+
+  async function handleUpdateProfile(payload: ProfilePatchPayload) {
+    if (!token) throw new Error('请先登录')
+    const updated = await apiJson<StudioMember>(
+      '/studio/api/profile',
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      token
+    )
+    setCurrentMember(updated)
+  }
+
+  async function handleCreateMember(payload: {
+    username: string
+    name: string
+    password: string
+    role: string
+    department: string
+  }) {
+    if (!token) return
+    const created = await apiJson<StudioMember>(
+      '/studio/api/members',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      token
+    )
+    setMembers((prev) => [...prev, created])
+  }
+
+  async function handleSyncJlc() {
+    if (!token) return
+    setIsSyncing(true)
+    try {
+      setSyncError('')
+      const result = await apiJson<NonNullable<GatewayStatus['lastSync']>>(
+        '/studio/api/jlc/sync',
+        {
+          method: 'POST',
+          signal: AbortSignal.timeout(180000),
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        },
+        token
+      )
+      setQuoteRevision(result.syncedAt)
+      setGateway(prev => prev ? { ...prev, lastSync: result } : prev)
+      await refreshStudioData(token, ['bom', 'insights'])
+    } catch {
+      setSyncError('商城同步请求失败，可稍后重试。')
+    } finally {
+      setIsSyncing(false)
+    }
+  }
+
+  async function handleAddBomItem(item: BomInventoryItem) {
+    if (!token) return
+    const created = await apiJson<BomInventoryItem>(
+      '/studio/api/bom/item',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          lcscCode: item.lcscCode,
+          mpn: item.mpn,
+          name: item.name,
+          category: item.category,
+          footprintName: item.footprintName,
+          quantity: item.quantity,
+          safeMin: item.safeMin,
+          location: item.location,
+        }),
+      },
+      token
+    )
+    setBomItems((prev) => [created, ...prev])
+  }
+
+  const loadAdjustmentHistory = useCallback(async (id: string) => {
+    if (!token) throw new Error('请先登录')
+    return apiJson<StockAdjustmentRecord[]>(`/studio/api/bom/item/${encodeURIComponent(id)}/adjustments`, undefined, token)
+  }, [token])
+
+  async function handleAdjustStock(id: string, adjustmentId: string, change: StockAdjustment) {
+    if (!token) throw new Error('请先登录')
+    try {
+      const updated = await apiJson<BomInventoryItem>(
+        `/studio/api/bom/item/${encodeURIComponent(id)}/adjustments/${adjustmentId}`,
+        { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change) },
+        token,
+      )
+      setBomItems(prev => prev.map(row => row.id === id ? updated : row))
+      void refreshStudioData(token, ['bom', 'insights'])
+      return updated
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) await refreshStudioData(token, ['bom'])
+      throw err
+    }
+  }
+
+  async function handleUploadBomCsv(file: File, batchRef: string): Promise<{
+    inserted: number
+    updated: number
+    totalQtyAdded: number
+    batchRef: string
+    duplicate: boolean
+    orderNo?: string
+  }> {
+    if (!token) {
+      throw new Error('后端离线或未登录')
+    }
+    const form = new FormData()
+    form.append('file', file)
+    form.append('batch_ref', batchRef)
+    form.append('board_name', file.name.replace(/\.(csv|xls|xlsx)$/i, ''))
+    const res = await apiJson<{
+      ok: boolean
+      inserted: number
+      updated: number
+      totalQtyAdded: number
+      batchRef: string
+      duplicate: boolean
+      orderNo?: string
+    }>('/studio/api/bom/upload-csv', { method: 'POST', body: form }, token)
+    await refreshStudioData(token, ['bom', 'batches', 'insights'])
+    return res
+  }
+
+  async function handleAddFootprint(fp: FootprintItem) {
+    if (!token) return
+    const created = await apiJson<FootprintItem>(
+      '/studio/api/footprints',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: fp.name,
+          category: fp.category,
+          pinCount: fp.pinCount,
+          dimensions: fp.dimensions,
+          pitch: fp.pitch,
+          edaLibrary: fp.edaLibrary,
+          has3dModel: fp.has3dModel,
+        }),
+      },
+      token
+    )
+    setFootprints((prev) => [created, ...prev])
+  }
+
+  async function handleAddBoard(board: BoardDesignItem) {
+    if (!token) return
+    const created = await apiJson<BoardDesignItem>(
+      '/studio/api/boards',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: board.name,
+          revision: board.revision,
+          productModel: board.productModel,
+          mcu: board.mcu,
+          layers: board.layers,
+          dimensions: board.dimensions,
+          status: '可用',
+          notes: board.notes,
+        }),
+      },
+      token
+    )
+    setBoards((prev) => [created, ...prev])
+  }
+
+  async function handleRenameBoard(
+    boardId: string,
+    name: string,
+    revision: string,
+    productModel: string
+  ) {
+    if (!token) return
+    const updated = await apiJson<BoardDesignItem>(
+      `/studio/api/boards/${boardId}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, revision, productModel }),
+      },
+      token
+    )
+    setBoards((prev) => prev.map((b) => (b.id === boardId ? updated : b)))
+  }
+
+  async function handleRecordBoardBuild(
+    boardId: string,
+    qty: number,
+    note: string,
+    allowNegative: boolean
+  ) {
+    if (!token) return
+    await apiJson(
+      `/studio/api/boards/${boardId}/build`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ qty, note, allowNegative }),
+      },
+      token
+    )
+    await refreshStudioData(token, ['boards', 'bom', 'insights'])
+  }
+
+  async function handleSaveBoardBom(boardId: string, baseVersionId: number | null, lines: BoardBomLine[], label: string) {
+    if (!token) throw new Error('请先登录')
+    try {
+      const result = await apiJson<{ board: BoardDesignItem }>(`/studio/api/boards/${boardId}/bom`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ baseVersionId, lines, label }),
+      }, token)
+      requestIds.current.boards = (requestIds.current.boards ?? 0) + 1
+      setBoards(prev => prev.map(board => board.id === boardId ? result.board : board))
+      void refreshStudioData(token, ['boards', 'insights'])
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) await refreshStudioData(token, ['boards'])
+      throw err
+    }
+  }
+
+  async function handleExportShortage(
+    boardId: string | Record<string, number>,
+    plannedQty: number,
+    note: string
+  ) {
+    if (!token) return { added: 0, updated: 0, totalShortageItems: 0 }
+    const res = await apiJson<{
+      ok: boolean
+      added: number
+      updated: number
+      totalShortageItems: number
+    }>(
+      '/studio/api/procurement/export-shortage',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(typeof boardId === 'string' ? { boardId, plannedQty, note } : { boards: boardId, note }),
+      },
+      token
+    )
+    await refreshStudioData(token, ['procurement'])
+    return res
+  }
+
+  async function handlePublishShortageToMarket(payload: {
+    boardId?: string
+    plannedQty?: number
+    boards?: Record<string, number>
+    title: string
+    skipInvalid?: boolean
+  }): Promise<PublishDemandResult> {
+    if (!token) throw new Error('请先登录')
+    return apiJson<PublishDemandResult>(
+      '/studio/api/market/demands',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      token
+    )
+  }
+
+  async function handleReceive(id: string, receipt: PurchaseReceipt) {
+    if (!token) throw new Error('请先登录')
+    await apiJson(`/studio/api/procurement/${id}/receive`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(receipt),
+    }, token)
+    await refreshStudioData(token, ['procurement', 'bom', 'insights'])
+  }
+
+  async function handleUpdateProcurement(
+    id: string,
+    patch: { orderQty?: number; status?: string; note?: string }
+  ) {
+    if (!token) return
+    const updated = await apiJson<PurchaseRequestItem>(
+      `/studio/api/procurement/${id}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      token
+    )
+    setProcurementItems((prev) => prev.map((p) => (p.id === id ? updated : p)))
+  }
+
+  async function handleDeleteProcurement(id: string) {
+    if (!token) return
+    await apiJson(`/studio/api/procurement/${id}`, { method: 'DELETE' }, token)
+    setProcurementItems((prev) => prev.filter((p) => p.id !== id))
+  }
+
+  const handleFetchPriceHistory = useCallback(async (lcscCode: string): Promise<PriceHistoryPoint[]> => {
+    if (!token) return []
+    return apiJson<PriceHistoryPoint[]>(
+      `/studio/api/price-history/${encodeURIComponent(lcscCode)}?refresh=true`,
+      undefined,
+      token
+    )
+  }, [token])
+
+  if (token && authChecking) {
+    return (
+      <div className="flex min-h-svh items-center justify-center bg-background text-sm text-muted-foreground">
+        {t('Checking session…', '正在校验登录状态…')}
+      </div>
+    )
+  }
+
+  if (!token || !currentMember) {
+    return (
+      <LoginView
+        onLoggedIn={handleLoggedIn}
+        onServerChanged={handleServerChanged}
+      />
+    )
+  }
+
+  const memberRoleLabel =
+    currentMember.role === '管理员'
+      ? tr('common.admin')
+      : currentMember.role === '成员'
+        ? tr('common.member')
+        : currentMember.role
+
+  return (
+    <TooltipProvider>
+      <SidebarProvider>
+        <AppSidebar
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          currentMember={currentMember}
+          onUpdateProfile={handleUpdateProfile}
+          onCreateMember={handleCreateMember}
+          onLogout={() => void handleLogout()}
+        />
+        <SidebarInset translate="no" className="notranslate">
+          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
+            <div className="flex items-center gap-2">
+              <SidebarTrigger className="-ml-1" />
+              <Separator orientation="vertical" className="mr-2 h-4" />
+              <span className="text-sm font-medium">{tr(`nav.${activeSection}`)}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <LanguageToggle />
+              {!backendOnline && (
+                <Badge variant="destructive">
+                  {t('Offline', '服务离线')}
+                </Badge>
+              )}
+              <Badge variant="secondary">
+                {currentMember.name} · {memberRoleLabel}
+              </Badge>
+            </div>
+          </header>
+
+          <main className="min-w-0 w-full flex-1 p-4 md:p-6">
+            {syncError && ['bom', 'overview', 'boards'].includes(activeSection) && <p role="alert">{syncError}</p>}
+            {(sectionResources[activeSection] ?? []).map(key =>
+              resourceState[key] && <div key={key} role="status" className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+                {t(resourceNames[key].en, resourceNames[key].zh)}{' '}
+                {resourceState[key] === 'loading' ? t('loading…', '加载中…') : t('failed to load', '加载失败')}
+                {resourceState[key] === 'error' && <Button size="xs" variant="outline" onClick={() => void refreshStudioData(token, [key])}>{t('Retry', '重试')}</Button>}
+              </div>
+            )}
+            {activeSection === 'overview' && (
+              <OverviewView
+                currentMember={currentMember}
+                backendOnline={backendOnline}
+                bomItems={bomItems}
+                uploadBatches={uploadBatches}
+                footprints={footprints}
+                boards={boards}
+                onNavigate={setActiveSection}
+                onSyncJlc={() => void handleSyncJlc()}
+                isSyncing={isSyncing || !!gateway?.syncing}
+              />
+            )}
+            {activeSection === 'bom' && (
+              <BomInventoryView
+                gateway={gateway}
+                members={members}
+                currentMember={currentMember}
+                items={bomItems}
+                onAddBomItem={(item) => void handleAddBomItem(item)}
+                onUploadCsvFile={handleUploadBomCsv}
+                onSearchCatalog={query => { setCatalogQuery(query); setActiveSection('catalog') }}
+                onAdjustStock={handleAdjustStock}
+                onLoadAdjustmentHistory={loadAdjustmentHistory}
+                onSyncJlc={() => void handleSyncJlc()}
+                isSyncing={isSyncing || !!gateway?.syncing}
+                quoteRevision={quoteRevision}
+                onFetchPriceHistory={handleFetchPriceHistory}
+              />
+            )}
+            {activeSection === 'catalog' && <CatalogView token={token} initialQuery={catalogQuery} loadPoints={handleFetchPriceHistory} />}
+            {activeSection === 'footprints' && (
+              <FootprintsView
+                footprints={footprints}
+                onAddFootprint={(fp) => void handleAddFootprint(fp)}
+              />
+            )}
+            {activeSection === 'boards' && (
+              <BoardsView
+                boards={boards}
+                bomItems={bomItems}
+                marketInsights={marketInsights}
+                currentMember={currentMember}
+                onAddBoard={(board) => void handleAddBoard(board)}
+                onRenameBoard={handleRenameBoard}
+                onRecordBuild={handleRecordBoardBuild}
+                onSaveBoardBom={handleSaveBoardBom}
+                onExportShortage={handleExportShortage}
+                onPublishToMarket={handlePublishShortageToMarket}
+                onPreviewPlan={boards => apiJson<MaterialPlanLine[]>('/studio/api/material-plan', {
+                  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ boards }),
+                }, token)}
+                onGetVersions={id => apiJson<BomVersion[]>(`/studio/api/boards/${id}/bom-versions`, undefined, token)}
+                onSyncJlc={() => void handleSyncJlc()}
+                isSyncing={isSyncing || !!gateway?.syncing}
+                quoteRevision={quoteRevision}
+                onFetchPriceHistory={handleFetchPriceHistory}
+                onRefreshMarket={() => void refreshStudioData(token, ['insights'])}
+                onNavigate={setActiveSection}
+              />
+            )}
+            {activeSection === 'plaza' && (
+              <PcbPlazaView
+                token={token}
+                currentMember={currentMember}
+                myBoards={boards}
+                onNavigate={setActiveSection}
+              />
+            )}
+            {activeSection === 'procurement' && (
+              <ProcurementView
+                items={procurementItems}
+                onReceive={handleReceive}
+                onUpdateItem={handleUpdateProcurement}
+                onDeleteItem={handleDeleteProcurement}
+              />
+            )}
+            {activeSection === 'market' && (
+              <MarketView
+                token={token}
+                currentMember={currentMember}
+                pendingProcurementCount={
+                  procurementItems.filter((p) => p.status === '待确认').length
+                }
+                onNavigate={setActiveSection}
+              />
+            )}
+            {activeSection === 'vault' && (
+              <VaultView
+                token={token}
+                currentMember={currentMember}
+                onInventoryChanged={() =>
+                  refreshStudioData(token, ['bom', 'boards', 'insights'])
+                }
+              />
+            )}
+            {activeSection === 'friends' && (
+              <FriendsView
+                token={token}
+                currentMember={currentMember}
+                onMemberSynced={() => {
+                  void apiJson<StudioMember>('/studio/api/auth/me', undefined, token)
+                    .then(setCurrentMember)
+                    .catch(() => undefined)
+                }}
+              />
+            )}
+            {activeSection === 'settings' && (
+              <SettingsView
+                currentMember={currentMember}
+                token={token}
+                onServerConfigChanged={handleServerChanged}
+                onDataRestored={() =>
+                  refreshStudioData(token, [
+                    'bom',
+                    'boards',
+                    'insights',
+                    'footprints',
+                    'batches',
+                  ])
+                }
+              />
+            )}
+          </main>
+        </SidebarInset>
+      </SidebarProvider>
+    </TooltipProvider>
+  )
+}
+
+export default App
