@@ -439,6 +439,12 @@ export function CookStashMascot({
     window.addEventListener('pointermove', onMove, { passive: true })
 
     let visible = true
+    let pageHidden = document.hidden
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const onVisChange = () => {
+      pageHidden = document.hidden
+    }
+    document.addEventListener('visibilitychange', onVisChange)
     const io = new IntersectionObserver(
       (entries) => {
         visible = entries[0]?.isIntersecting ?? true
@@ -455,10 +461,7 @@ export function CookStashMascot({
     let lastMoodDrawn: MascotMood | null = null
     let lastBlink = false
 
-    const animate = () => {
-      raf = window.requestAnimationFrame(animate)
-      if (!visible) return
-      const dt = Math.min(clock.getDelta(), 0.05)
+    const renderFrame = (dt: number) => {
       elapsed += dt
       oledUniforms.uTime.value = elapsed
 
@@ -483,19 +486,21 @@ export function CookStashMascot({
       const squash = 1 / Math.sqrt(stretch)
       mascot.scale.set(squash, stretch, squash)
 
-      // Natural idle hover + cooking rhythm
+      // Natural idle hover + cooking rhythm (suppressed when reduced-motion is requested)
       const bobSpeed = curMood === 'cooking' ? 6.2 : 2.1
-      const bobAmp = curMood === 'cooking' ? 0.06 : 0.045
+      const bobAmp = reducedMotion ? 0 : curMood === 'cooking' ? 0.06 : 0.045
       mascot.position.y = Math.sin(elapsed * bobSpeed) * bobAmp + hopY
 
       // Smooth spring pointer tracking
-      mascot.rotation.y = THREE.MathUtils.lerp(
-        mascot.rotation.y,
-        targetYaw + Math.sin(elapsed * 0.9) * 0.06 + spinPulse * 0.45,
-        0.1
-      )
-      mascot.rotation.x = THREE.MathUtils.lerp(mascot.rotation.x, targetPitch, 0.1)
-      mascot.rotation.z = Math.sin(elapsed * (curMood === 'cooking' ? 5.2 : 1.3)) * 0.04
+      mascot.rotation.y = reducedMotion
+        ? 0
+        : THREE.MathUtils.lerp(
+            mascot.rotation.y,
+            targetYaw + Math.sin(elapsed * 0.9) * 0.06 + spinPulse * 0.45,
+            0.1
+          )
+      mascot.rotation.x = reducedMotion ? 0 : THREE.MathUtils.lerp(mascot.rotation.x, targetPitch, 0.1)
+      mascot.rotation.z = reducedMotion ? 0 : Math.sin(elapsed * (curMood === 'cooking' ? 5.2 : 1.3)) * 0.04
 
       // Hat subtle secondary follow-through
       hatGroup.rotation.z = -mascot.rotation.z * 1.4
@@ -504,7 +509,7 @@ export function CookStashMascot({
       statusMat.emissive.lerp(accentHex, 0.15)
 
       // Gull-wing IC pin wiggle
-      const wiggleAmp = curMood === 'happy' || curMood === 'cooking' || hopY > 0.02 ? 0.18 : 0.035
+      const wiggleAmp = reducedMotion ? 0 : curMood === 'happy' || curMood === 'cooking' || hopY > 0.02 ? 0.18 : 0.035
       const wiggleFreq = curMood === 'cooking' ? 12 : 4.5
       leftPins.forEach((p, idx) => {
         p.rotation.z = Math.sin(elapsed * wiggleFreq + idx * 0.9) * wiggleAmp
@@ -514,7 +519,7 @@ export function CookStashMascot({
       })
 
       // Update spark cloud
-      const showSparks = curMood === 'cooking' || curMood === 'matched' || hopY > 0.01
+      const showSparks = !reducedMotion && (curMood === 'cooking' || curMood === 'matched' || hopY > 0.01)
       sparks.visible = showSparks
       if (showSparks) {
         const arr = sparkGeo.attributes.position.array as Float32Array
@@ -531,7 +536,7 @@ export function CookStashMascot({
 
       // Redraw OLED pixel face on blink / mood change / scanning
       const blinkCycle = elapsed % 4.1
-      const blink = blinkCycle > 3.92
+      const blink = !reducedMotion && blinkCycle > 3.92
       if (curMood === 'scanning' || curMood !== lastMoodDrawn || blink !== lastBlink) {
         drawPixelFace(faceCtx, curMood, blink, elapsed)
         faceTex.needsUpdate = true
@@ -541,10 +546,22 @@ export function CookStashMascot({
 
       renderer.render(scene, camera)
     }
+
+    const animate = () => {
+      raf = window.requestAnimationFrame(animate)
+      if (!visible || pageHidden) return
+      const dt = Math.min(clock.getDelta(), 0.05)
+      if (reducedMotion && lastMoodDrawn === moodRef.current && hopY <= 0.001 && pokeVelocityRef.current === 0) {
+        return
+      }
+      renderFrame(dt)
+    }
+    renderFrame(0.016)
     animate()
 
     return () => {
       window.cancelAnimationFrame(raf)
+      document.removeEventListener('visibilitychange', onVisChange)
       window.removeEventListener('pointermove', onMove)
       ro.disconnect()
       io.disconnect()

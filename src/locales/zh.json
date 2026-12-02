@@ -6,6 +6,9 @@
   },
   "nav": {
     "workspace": "工作台",
+    "groupWorkbench": "备料与制造",
+    "groupCommunity": "社区与协同",
+    "groupSystem": "AI 与系统",
     "overview": "总览",
     "bom": "库存",
     "catalog": "立创目录",

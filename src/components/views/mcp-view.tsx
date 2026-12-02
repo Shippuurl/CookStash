@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   Ban,
   Check,
   Copy,
+  History,
   KeyRound,
   Play,
   Plug,
   RefreshCw,
+  Shield,
   Terminal,
   Unplug,
 } from 'lucide-react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -25,6 +29,7 @@ import { resolveApiUrl } from '@/lib/api'
 import { copyText } from '@/lib/copy-text'
 import { useI18n } from '@/lib/i18n'
 import {
+  AI_WORKFLOW_PROMPTS,
   buildAiBridgePrompt,
   buildMcpHttpConfig,
   buildMcpStdioConfig,
@@ -32,6 +37,7 @@ import {
   type McpBridgeStatus,
   type McpToolMeta,
 } from '@/lib/mcp'
+import { toast } from '@/lib/toast'
 
 interface McpViewProps {
   token: string
@@ -39,7 +45,7 @@ interface McpViewProps {
   cachedApiKey: string
   loading: boolean
   onRefresh: () => Promise<void>
-  onRotateKey: () => Promise<string>
+  onRotateKey: (scope: 'read_only' | 'read_write') => Promise<string>
   onRevokeKey: () => Promise<void>
   onDisconnectClients: () => Promise<void>
   onCopyMcpPrompt: () => Promise<boolean>
@@ -59,6 +65,10 @@ export function McpView({
   const { t, lang } = useI18n()
   const [copiedId, setCopiedId] = useState('')
   const [keyBusy, setKeyBusy] = useState(false)
+  const [desiredScope, setDesiredScope] = useState<'read_only' | 'read_write'>(
+    mcpStatus?.apiKeyScope ?? 'read_only'
+  )
+  const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false)
   const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [toolFilter, setToolFilter] = useState('')
   const [probeBusy, setProbeBusy] = useState('')
@@ -68,6 +78,9 @@ export function McpView({
   const endpoint = getMcpEndpointUrl()
   const origin = window.location.origin
   const toolCount = mcpStatus?.toolCount ?? 28
+  const currentScope = mcpStatus?.apiKeyScope ?? desiredScope
+  const auditLogs = mcpStatus?.recentAuditLogs ?? []
+
   const promptText = useMemo(
     () => buildAiBridgePrompt(lang, endpoint, cachedApiKey, toolCount),
     [lang, endpoint, cachedApiKey, toolCount]
@@ -87,13 +100,16 @@ export function McpView({
     return tools.filter((item) => {
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false
       if (!q) return true
-      return `${item.name} ${item.titleZh} ${item.titleEn} ${item.description}`.toLowerCase().includes(q)
+      return `${item.name} ${item.titleZh} ${item.titleEn} ${item.description} ${item.descriptionZh ?? ''}`
+        .toLowerCase()
+        .includes(q)
     })
   }, [mcpStatus, selectedCategory, toolFilter])
 
-  function flashCopy(id: string, text: string) {
+  function flashCopy(id: string, text: string, label?: string) {
     void copyText(text)
     setCopiedId(id)
+    if (label) toast.success(label, { durationMs: 2200 })
     window.setTimeout(() => setCopiedId((prev) => (prev === id ? '' : prev)), 1800)
   }
 
@@ -101,23 +117,36 @@ export function McpView({
     const ok = await onCopyMcpPrompt()
     if (ok) {
       setCopiedId('prompt')
+      toast.success(t('AI MCP setup prompt copied.', '已复制 AI 接入提示词。'))
       window.setTimeout(() => setCopiedId((prev) => (prev === 'prompt' ? '' : prev)), 1800)
     }
   }
 
-  async function handleRotateKey() {
+  async function handleRotateKey(scope: 'read_only' | 'read_write' = desiredScope) {
     setKeyBusy(true)
     try {
-      await onRotateKey()
+      setDesiredScope(scope)
+      await onRotateKey(scope)
+      toast.success(
+        scope === 'read_only'
+          ? t('Generated Read-Only MCP key (16 safe read tools).', '已签发「只读安全」MCP 密钥（仅放行 16 个查询/分析工具）。')
+          : t('Generated Read+Write MCP key (all 28 tools).', '已签发「读写协作」MCP 密钥（放行全部 28 个工具）。')
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setKeyBusy(false)
     }
   }
 
-  async function handleRevokeKey() {
+  async function handleRevokeKeyConfirmed() {
+    setConfirmRevokeOpen(false)
     setKeyBusy(true)
     try {
       await onRevokeKey()
+      toast.info(t('MCP key revoked and bridged sessions cleared.', '已吊销 MCP 密钥并清空活跃桥接。'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setKeyBusy(false)
     }
@@ -185,8 +214,8 @@ export function McpView({
           </div>
           <p className="text-xs text-muted-foreground">
             {t(
-              'Built-in Streamable HTTP MCP (/studio/api/mcp) and stdio bridge. Once your AI calls any tool, the sidebar mascot unlocks PCB memes.',
-              '内置 Streamable HTTP MCP（/studio/api/mcp）与 stdio 桥接；你的 AI 连接调用后，左下角料仔就会解锁 PCB 梗模式。'
+              'Built-in Streamable HTTP MCP (/studio/api/mcp) & stdio bridge with Read-Only / Read+Write permission levels and live call auditing.',
+              '内置 Streamable HTTP MCP（/studio/api/mcp）与 stdio 桥接；支持只读/读写权限分级与每次 AI 调用实时审计。'
             )}
           </p>
         </div>
@@ -204,22 +233,86 @@ export function McpView({
         </div>
       </div>
 
+      {/* Quick Starter Prompts once bridged (PA-03) */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-muted/20 px-3.5 py-2.5 text-xs">
+        <span className="mr-1 font-medium text-muted-foreground">
+          {t('One-click AI prompts:', '复制实战指令直接发给 AI：')}
+        </span>
+        {AI_WORKFLOW_PROMPTS.map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              flashCopy(
+                `starter-${item.id}`,
+                lang === 'en' ? item.promptEn : item.promptZh,
+                t(`Copied: ${item.titleEn}`, `已复制指令「${item.titleZh}」`)
+              )
+            }
+          >
+            {copiedId === `starter-${item.id}` ? (
+              <Check className="size-3 text-emerald-600" />
+            ) : (
+              <Copy className="size-3" />
+            )}
+            {lang === 'en' ? item.titleEn : item.titleZh}
+          </Button>
+        ))}
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-5">
-        {/* Credentials & Ready-to-Paste Snippets */}
+        {/* Credentials, Scope Calibration (Parasuraman LOA) & Ready-to-Paste Snippets */}
         <Card className="lg:col-span-3">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <KeyRound className="size-4" />
-              {t('Connection Key & Quick Setup', '专属凭证与一键接入')}
+              {t('Connection Key & Permission Level', '专属密钥与权限分级')}
             </CardTitle>
             <CardDescription>
               {t(
-                'Generate a personal csk_ key, then paste the prompt directly to your AI client.',
-                '生成专属 csk_ 密钥后，把提示词直接发给 AI 即可自动配置接入。'
+                'Start with Read-Only (16 safe query tools) or switch to Read+Write (all 28 tools) when you want AI to update BOMs and orders.',
+                '默认推荐「只读安全」（仅放行 16 个查询与算料工具）；需要让 AI 帮你入库、写 BOM 或导采购单时再切「读写协作」。'
               )}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {/* Permission Scope Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <Shield className="size-3.5 text-muted-foreground" />
+                <span className="font-medium">{t('Key Scope', '密钥权限级别')}</span>
+                {mcpStatus?.hasApiKey && (
+                  <Badge variant={currentScope === 'read_only' ? 'secondary' : 'outline'} className="text-[10px]">
+                    {currentScope === 'read_only'
+                      ? t('Active: Read-Only', '当前：只读安全')
+                      : t('Active: Read+Write', '当前：读写协作')}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={desiredScope === 'read_only' ? 'default' : 'outline'}
+                  disabled={keyBusy}
+                  onClick={() => void handleRotateKey('read_only')}
+                >
+                  {t('Read-Only (16)', '只读安全 (16)')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={desiredScope === 'read_write' ? 'default' : 'outline'}
+                  disabled={keyBusy}
+                  onClick={() => void handleRotateKey('read_write')}
+                >
+                  {t('Read+Write (28)', '读写协作 (28)')}
+                </Button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-3 py-2 text-xs">
               <div className="min-w-0 space-y-0.5">
                 <div className="text-[11px] text-muted-foreground">
@@ -238,7 +331,9 @@ export function McpView({
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => flashCopy('raw-key', cachedApiKey)}
+                    onClick={() =>
+                      flashCopy('raw-key', cachedApiKey, t('MCP key copied.', '已复制 MCP 密钥。'))
+                    }
                   >
                     {copiedId === 'raw-key' ? <Check className="size-3" /> : <Copy className="size-3" />}
                     {t('Copy Key', '复制密钥')}
@@ -248,7 +343,7 @@ export function McpView({
                   size="xs"
                   variant="outline"
                   disabled={keyBusy}
-                  onClick={() => void handleRotateKey()}
+                  onClick={() => void handleRotateKey(desiredScope)}
                 >
                   <RefreshCw className={keyBusy ? 'size-3 animate-spin' : 'size-3'} />
                   {mcpStatus?.hasApiKey ? t('Rotate', '轮换密钥') : t('Generate', '生成密钥')}
@@ -258,7 +353,7 @@ export function McpView({
                     size="xs"
                     variant="destructive"
                     disabled={keyBusy}
-                    onClick={() => void handleRevokeKey()}
+                    onClick={() => setConfirmRevokeOpen(true)}
                   >
                     <Ban className="size-3" />
                     {t('Revoke', '吊销')}
@@ -291,7 +386,9 @@ export function McpView({
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => flashCopy('http-json', httpJson)}
+                    onClick={() =>
+                      flashCopy('http-json', httpJson, t('HTTP MCP JSON copied.', '已复制 HTTP MCP 配置。'))
+                    }
                   >
                     {copiedId === 'http-json' ? <Check className="size-3" /> : <Copy className="size-3" />}
                     {copiedId === 'http-json' ? t('Copied', '已复制') : t('Copy JSON', '复制 JSON')}
@@ -307,7 +404,9 @@ export function McpView({
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => flashCopy('stdio-json', stdioJson)}
+                    onClick={() =>
+                      flashCopy('stdio-json', stdioJson, t('stdio MCP JSON copied.', '已复制 stdio MCP 配置。'))
+                    }
                   >
                     {copiedId === 'stdio-json' ? <Check className="size-3" /> : <Copy className="size-3" />}
                     {copiedId === 'stdio-json' ? t('Copied', '已复制') : t('Copy JSON', '复制 JSON')}
@@ -321,13 +420,13 @@ export function McpView({
           </CardContent>
         </Card>
 
-        {/* Active Bridged AI Clients & Live Probe Output */}
+        {/* Active Bridged AI Clients, Audit Log Timeline & Live Probe Output */}
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Plug className="size-4" />
-                {t('Bridged AI Clients', '已桥接 AI 客户端')}
+                {t('Bridged Clients & Audit', '已桥接客户端与审计')}
               </CardTitle>
               <CardDescription>
                 {t(
@@ -347,10 +446,7 @@ export function McpView({
             {mcpStatus && mcpStatus.activeClients.length > 0 ? (
               <div className="space-y-2">
                 {mcpStatus.activeClients.map((client) => (
-                  <div
-                    key={client.id}
-                    className="rounded-lg border px-3 py-2 text-xs"
-                  >
+                  <div key={client.id} className="rounded-lg border px-3 py-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium">
                         {client.clientName}
@@ -382,6 +478,43 @@ export function McpView({
               </div>
             )}
 
+            {/* Parasuraman LOA 7: AI Call Audit Timeline */}
+            <div className="space-y-1.5 border-t pt-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <History className="size-3.5" />
+                  {t(`AI Call Audit (${auditLogs.length})`, `AI 调用审计流（${auditLogs.length}）`)}
+                </span>
+              </div>
+              {auditLogs.length === 0 ? (
+                <div className="rounded-lg border border-dashed px-3 py-3 text-center text-[11px] text-muted-foreground">
+                  {t('External AI tool calls will be logged here with arguments and outcome.', '外部 AI 每次调用工具的时间、参数与结果都会记录在这里。')}
+                </div>
+              ) : (
+                <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                  {auditLogs.slice(0, 12).map((log) => (
+                    <div
+                      key={log.id}
+                      className={`rounded-md border px-2.5 py-1.5 text-[11px] ${
+                        log.isError ? 'border-destructive/40 bg-destructive/5' : 'bg-muted/20'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold">{log.toolName}</span>
+                        <span className="text-[10px] text-muted-foreground">{log.createdAt.slice(5)}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                        <span className="truncate font-mono">{log.clientName} · {log.argsSummary}</span>
+                        <Badge variant={log.isError ? 'destructive' : 'secondary'} className="shrink-0 text-[9px]">
+                          {log.isError ? t('Blocked/Err', '拦截/报错') : 'OK'}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="space-y-1.5 border-t pt-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-medium">
@@ -394,7 +527,7 @@ export function McpView({
                   </span>
                 )}
               </div>
-              <pre className="max-h-52 overflow-auto rounded-lg border bg-muted/35 p-2.5 font-mono text-[11px] whitespace-pre-wrap">
+              <pre className="max-h-44 overflow-auto rounded-lg border bg-muted/35 p-2.5 font-mono text-[11px] whitespace-pre-wrap">
                 {probeOutput ||
                   t(
                     'Click "Test" on any read-only tool below to inspect live JSON output.',
@@ -406,7 +539,7 @@ export function McpView({
         </Card>
       </div>
 
-      {/* Full Tool Catalog */}
+      {/* Full Tool Catalog (Localized zh/en descriptions + destructive hint) */}
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -463,12 +596,18 @@ export function McpView({
                     <Badge variant={tool.readOnly ? 'secondary' : 'outline'} className="text-[10px]">
                       {tool.readOnly ? t('Read', '只读') : t('Write', '写入')}
                     </Badge>
+                    {tool.destructive && (
+                      <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="mr-0.5 size-2.5" />
+                        {t('High-Impact', '高危需确认')}
+                      </Badge>
+                    )}
                   </div>
                   <div className="font-medium text-foreground/90">
                     {lang === 'en' ? tool.titleEn : tool.titleZh}
                   </div>
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {tool.description}
+                    {lang === 'en' ? tool.description : tool.descriptionZh || tool.description}
                   </p>
                 </div>
                 {tool.readOnly && (
@@ -488,6 +627,19 @@ export function McpView({
           </div>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={confirmRevokeOpen}
+        onOpenChange={setConfirmRevokeOpen}
+        title={t('Revoke personal MCP key?', '确认吊销个人 MCP 密钥？')}
+        description={t(
+          'All connected AI clients using this key will immediately receive 401 Unauthorized until you issue and configure a new key.',
+          '吊销后，所有正在使用该密钥的外部 AI 客户端将立即断开（返回 401），需重新签发并配置新密钥。'
+        )}
+        confirmLabel={t('Revoke Now', '确认吊销')}
+        busy={keyBusy}
+        onConfirm={() => void handleRevokeKeyConfirmed()}
+      />
     </div>
   )
 }

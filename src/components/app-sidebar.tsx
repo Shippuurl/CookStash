@@ -53,6 +53,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import { CookStashMascot, type MascotMood } from '@/components/webgl/cookstash-mascot'
 import { resolveApiUrl } from '@/lib/api'
@@ -76,6 +77,7 @@ interface AppSidebarProps {
   onSelectSection: (section: NavSection) => void
   currentMember: StudioMember
   mcpStatus: McpBridgeStatus | null
+  navBadges?: Partial<Record<NavSection, number>>
   onCopyMcpPrompt: () => Promise<boolean>
   onUpdateProfile: (payload: ProfilePatchPayload) => Promise<void>
   onCreateMember: (payload: {
@@ -88,23 +90,37 @@ interface AppSidebarProps {
   onLogout: () => void
 }
 
-const ASSET_NAV_ITEMS: {
-  id: NavSection
-  key: string
-  icon: typeof LayoutDashboard
+const NAV_GROUPS: {
+  labelKey: string
+  items: { id: NavSection; key: string; icon: typeof LayoutDashboard }[]
 }[] = [
-  { id: 'overview', key: 'nav.overview', icon: LayoutDashboard },
-  { id: 'bom', key: 'nav.bom', icon: PackageCheck },
-  { id: 'catalog', key: 'nav.catalog', icon: Search },
-  { id: 'footprints', key: 'nav.footprints', icon: Cpu },
-  { id: 'boards', key: 'nav.boards', icon: CircuitBoard },
-  { id: 'plaza', key: 'nav.plaza', icon: Layers },
-  { id: 'procurement', key: 'nav.procurement', icon: ShoppingCart },
-  { id: 'market', key: 'nav.market', icon: Flame },
-  { id: 'vault', key: 'nav.vault', icon: Share2 },
-  { id: 'friends', key: 'nav.friends', icon: Users },
-  { id: 'mcp', key: 'nav.mcp', icon: Plug },
-  { id: 'settings', key: 'nav.settings', icon: Settings },
+  {
+    labelKey: 'nav.groupWorkbench',
+    items: [
+      { id: 'overview', key: 'nav.overview', icon: LayoutDashboard },
+      { id: 'bom', key: 'nav.bom', icon: PackageCheck },
+      { id: 'boards', key: 'nav.boards', icon: CircuitBoard },
+      { id: 'procurement', key: 'nav.procurement', icon: ShoppingCart },
+      { id: 'catalog', key: 'nav.catalog', icon: Search },
+      { id: 'footprints', key: 'nav.footprints', icon: Cpu },
+    ],
+  },
+  {
+    labelKey: 'nav.groupCommunity',
+    items: [
+      { id: 'plaza', key: 'nav.plaza', icon: Layers },
+      { id: 'market', key: 'nav.market', icon: Flame },
+      { id: 'vault', key: 'nav.vault', icon: Share2 },
+      { id: 'friends', key: 'nav.friends', icon: Users },
+    ],
+  },
+  {
+    labelKey: 'nav.groupSystem',
+    items: [
+      { id: 'mcp', key: 'nav.mcp', icon: Plug },
+      { id: 'settings', key: 'nav.settings', icon: Settings },
+    ],
+  },
 ]
 
 function sectionMascotMood(section: NavSection): MascotMood {
@@ -153,12 +169,14 @@ export function AppSidebar({
   onSelectSection,
   currentMember,
   mcpStatus,
+  navBadges,
   onCopyMcpPrompt,
   onUpdateProfile,
   onCreateMember,
   onLogout,
 }: AppSidebarProps) {
   const { tr, t, lang } = useI18n()
+  const { isMobile, setOpenMobile } = useSidebar()
   const [addOpen, setAddOpen] = useState(false)
   const [mascotSpeech, setMascotSpeech] = useState<{ text: string; copied?: boolean } | null>(null)
   const lastMemeIdxRef = useRef(-1)
@@ -300,41 +318,56 @@ export function AppSidebar({
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>{tr('nav.workspace')}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {ASSET_NAV_ITEMS.map((item) => {
-                const Icon = item.icon
-                const label = tr(item.key)
-                return (
-                  <SidebarMenuItem key={item.id}>
-                    <SidebarMenuButton
-                      isActive={activeSection === item.id}
-                      tooltip={label}
-                      onClick={() => onSelectSection(item.id)}
-                    >
-                      <Icon />
-                      <span className="flex-1 truncate">{label}</span>
-                      {item.id === 'mcp' && (
-                        <span
-                          className={`size-2 shrink-0 rounded-full group-data-[collapsible=icon]:hidden ${
-                            mcpStatus?.connected ? 'bg-emerald-500' : 'bg-amber-400/80'
-                          }`}
-                          title={
-                            mcpStatus?.connected
-                              ? t('AI bridged', '已桥接 AI')
-                              : t('Not bridged yet', '尚未桥接 AI')
-                          }
-                        />
-                      )}
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                )
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {NAV_GROUPS.map((group) => (
+          <SidebarGroup key={group.labelKey} className="py-1.5">
+            <SidebarGroupLabel>{tr(group.labelKey)}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {group.items.map((item) => {
+                  const Icon = item.icon
+                  const label = tr(item.key)
+                  const count = navBadges?.[item.id] ?? 0
+                  return (
+                    <SidebarMenuItem key={item.id}>
+                      <SidebarMenuButton
+                        isActive={activeSection === item.id}
+                        tooltip={label}
+                        onClick={() => {
+                          onSelectSection(item.id)
+                          if (isMobile) setOpenMobile(false)
+                        }}
+                      >
+                        <Icon />
+                        <span className="flex-1 truncate">{label}</span>
+                        {count > 0 && (
+                          <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 tabular-nums group-data-[collapsible=icon]:hidden dark:text-amber-300">
+                            {count > 99 ? '99+' : count}
+                          </span>
+                        )}
+                        {item.id === 'mcp' && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium group-data-[collapsible=icon]:hidden ${
+                              mcpStatus?.connected
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-muted text-muted-foreground'
+                            }`}
+                            title={
+                              mcpStatus?.connected
+                                ? t('AI bridged', '已桥接 AI')
+                                : t('Not bridged yet', '尚未桥接 AI')
+                            }
+                          >
+                            {mcpStatus?.connected ? t('Live', '已连') : t('Off', '未连')}
+                          </span>
+                        )}
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ))}
       </SidebarContent>
 
       <SidebarFooter>
@@ -364,12 +397,12 @@ export function AppSidebar({
 
         <SidebarMenu>
           <SidebarMenuItem>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0">
               <button
                 type="button"
                 onClick={openProfileDialog}
                 title={tr('profile.editMenu')}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1.5 text-left transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1.5 text-left transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:p-0"
               >
                 <Avatar className="size-8 shrink-0 rounded-lg">
                   {currentMember.avatarUrl && (

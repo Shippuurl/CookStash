@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Download,
   Flame,
   History,
   Layers,
@@ -17,7 +18,10 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { BomHistoryDialog, MaterialPlanDialog } from '@/components/board-material-dialogs'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PriceHistoryDialog } from '@/components/price-history-dialog'
+import { downloadBomCsv } from '@/lib/board-bom-csv'
+import { toast } from '@/lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -168,6 +172,8 @@ export function BoardsView({
   const [workspaceError, setWorkspaceError] = useState('')
   const [workspaceNotice, setWorkspaceNotice] = useState('')
   const [gridFilter, setGridFilter] = useState<'all' | 'shortage' | 'ok'>('all')
+  const [confirmDiscardTarget, setConfirmDiscardTarget] = useState<'editor' | 'workspace' | null>(null)
+  const [confirmForceBuildOpen, setConfirmForceBuildOpen] = useState(false)
 
   const [name, setName] = useState('主板 A5')
   const [revision, setRevision] = useState('V1.1')
@@ -303,6 +309,52 @@ export function BoardsView({
       return true
     })
 
+    // Endsley L3 Projection: post-build stock depletion & cross-board impact on shared parts
+    const needByCode = new Map<string, number>()
+    for (const r of rows) {
+      const code = r.line.lcscCode.trim().toUpperCase()
+      needByCode.set(code, (needByCode.get(code) ?? 0) + r.needTotal)
+    }
+    const safeMinByCode = new Map<string, number>()
+    for (const item of bomItems) {
+      const code = item.lcscCode.trim().toUpperCase()
+      safeMinByCode.set(code, Math.max(safeMinByCode.get(code) ?? 0, item.safeMin))
+    }
+    const projectedStock = new Map<string, number>(stockByCode)
+    let willDepleteCount = 0
+    let willDropBelowSafeCount = 0
+    for (const [code, need] of needByCode.entries()) {
+      const before = stockByCode.get(code) ?? 0
+      const after = Math.max(0, before - need)
+      projectedStock.set(code, after)
+      if (before > 0 && after === 0) willDepleteCount += 1
+      else if (before >= (safeMinByCode.get(code) ?? 0) && after < (safeMinByCode.get(code) ?? 0)) {
+        willDropBelowSafeCount += 1
+      }
+    }
+    const affectedOtherBoards: { id: string; name: string; beforeKits: number; afterKits: number }[] = []
+    for (const other of boards) {
+      if (other.id === selectedBoard.id) continue
+      const oLines = (other.bomPreview ?? []).filter((l) => l.qtyPerBoard > 0)
+      if (oLines.length === 0) continue
+      const oNeed = new Map<string, number>()
+      for (const l of oLines) {
+        const c = l.lcscCode.trim().toUpperCase()
+        oNeed.set(c, (oNeed.get(c) ?? 0) + l.qtyPerBoard)
+      }
+      let beforeKits = Number.POSITIVE_INFINITY
+      let afterKits = Number.POSITIVE_INFINITY
+      for (const [c, perBoard] of oNeed.entries()) {
+        beforeKits = Math.min(beforeKits, Math.floor((stockByCode.get(c) ?? 0) / perBoard))
+        afterKits = Math.min(afterKits, Math.floor((projectedStock.get(c) ?? 0) / perBoard))
+      }
+      if (!Number.isFinite(beforeKits)) beforeKits = 0
+      if (!Number.isFinite(afterKits)) afterKits = 0
+      if (afterKits < beforeKits) {
+        affectedOtherBoards.push({ id: other.id, name: other.name, beforeKits, afterKits })
+      }
+    }
+
     return {
       hasBom: base.hasBom,
       rows,
@@ -311,8 +363,11 @@ export function BoardsView({
       shortageCount: shortageRows.length,
       totalShortageUnits,
       totalRequiredUnits,
+      willDepleteCount,
+      willDropBelowSafeCount,
+      affectedOtherBoards,
     }
-  }, [selectedBoard, plannedQty, gridFilter, analyzeBoard, insightByBoardId])
+  }, [selectedBoard, plannedQty, gridFilter, analyzeBoard, insightByBoardId, bomItems, stockByCode, boards])
 
   function openBoardWorkspace(board: BoardDesignItem) {
     setSelectedBoardId(board.id)
@@ -372,6 +427,33 @@ export function BoardsView({
       bomPreview: [],
     })
     setCreateOpen(false)
+  }
+
+  function handleDownloadBoardBom(board: BoardDesignItem) {
+    const srcLines = board.bomPreview.length > 0 ? board.bomPreview : (board.materialLines ?? [])
+    if (srcLines.length === 0) {
+      toast.info(t('This board has no BOM lines yet.', '该板卡暂未导入 BOM 明细。'))
+      return
+    }
+    const safeName = `${board.name}-${board.revision}`
+      .replace(/[\\/:*?"<>|]+/g, '-')
+      .replace(/\s+/g, '_')
+    downloadBomCsv(
+      srcLines.map((line) => ({
+        lcscCode: line.lcscCode || '',
+        name: line.name || '',
+        footprint: line.footprint || '-',
+        designator: line.designator || '-',
+        qtyPerBoard: String(line.qtyPerBoard),
+      })),
+      `${safeName}-BOM.csv`
+    )
+    toast.success(
+      t(
+        `Downloaded BOM CSV (${srcLines.length} lines) for ${board.name}.`,
+        `已下载「${board.name}」BOM CSV（共 ${srcLines.length} 行）。`
+      )
+    )
   }
 
   async function handleConfirmBuild() {
@@ -449,10 +531,15 @@ export function BoardsView({
     }
   }
 
-  function leaveEditor() {
-    if (savingBom || (dirtyBom && !window.confirm('放弃未保存的 BOM 修改？'))) return false
+  function requestLeaveEditor(target: 'editor' | 'workspace' = 'editor') {
+    if (savingBom) return false
+    if (dirtyBom) {
+      setConfirmDiscardTarget(target)
+      return false
+    }
     setEditingBom(false)
     setDirtyBom(false)
+    if (target === 'workspace') setSelectedBoardId(null)
     return true
   }
 
@@ -668,7 +755,8 @@ export function BoardsView({
                         variant="ghost"
                         size="icon-xs"
                         className="size-6 text-muted-foreground hover:text-foreground"
-                        title="重命名板卡"
+                        title={t('Rename board', '重命名板卡')}
+                        aria-label={t('Rename board', '重命名板卡')}
                         onClick={(e) => {
                           e.stopPropagation()
                           openRenameDialog(board)
@@ -680,7 +768,7 @@ export function BoardsView({
                     <CardDescription className="mt-1 flex items-center gap-1.5 text-xs">
                       <Layers className="size-3.5" />
                       <span>
-                        {board.mcu} · {board.layers} 层 · {board.dimensions}
+                        {board.mcu} · {board.layers}{t('L', ' 层')} · {board.dimensions}
                       </span>
                     </CardDescription>
                   </div>
@@ -693,7 +781,8 @@ export function BoardsView({
                         type="button"
                         size="icon-sm"
                         className="size-8 rounded-md font-bold shadow-xs"
-                        title="添加到整机备料"
+                        title={t('Add to kit plan', '添加到整机备料')}
+                        aria-label={t('Add to kit plan', '添加到整机备料')}
                         onClick={() => setBoardPlanAmount(board.id, 1)}
                       >
                         <Plus className="size-4" />
@@ -705,7 +794,8 @@ export function BoardsView({
                           variant="ghost"
                           size="icon-xs"
                           className="size-7"
-                          title="减少备料套数"
+                          title={t('Decrease sets', '减少备料套数')}
+                          aria-label={t('Decrease sets', '减少备料套数')}
                           onClick={() =>
                             setBoardPlanAmount(board.id, (planAmounts[board.id] ?? 1) - 1)
                           }
@@ -864,10 +954,30 @@ export function BoardsView({
                 <span className="text-xs text-muted-foreground">
                   {t(`Built ${builtCount}x`, `已出板 ${builtCount} 套`)}
                 </span>
-                <Button size="sm" variant="secondary">
-                  {t('Inspect / Build', '核算 / 出板')}
-                  <ArrowRight />
-                </Button>
+                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  {analysis.hasBom && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      title={t('Download BOM CSV', '下载该板卡 BOM CSV')}
+                      aria-label={t(`Download BOM for ${board.name}`, `下载 ${board.name} 的 BOM`)}
+                      onClick={() => handleDownloadBoardBom(board)}
+                    >
+                      <Download className="size-3.5" />
+                      {t('BOM', '下载 BOM')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => openBoardWorkspace(board)}
+                  >
+                    {t('Inspect / Build', '核算 / 出板')}
+                    <ArrowRight />
+                  </Button>
+                </div>
               </CardFooter>
             </Card>
           )
@@ -879,7 +989,7 @@ export function BoardsView({
         open={selectedBoard !== null}
         onOpenChange={(open, details) => {
           if (open) return
-          if (editingBom && (details.reason === 'escape-key' || details.reason === 'outside-press' || !leaveEditor())) {
+          if (editingBom && (details.reason === 'escape-key' || details.reason === 'outside-press' || !requestLeaveEditor('workspace'))) {
             details.cancel()
             return
           }
@@ -903,7 +1013,8 @@ export function BoardsView({
                       variant="ghost"
                       size="icon-xs"
                       className="size-6 text-muted-foreground hover:text-foreground"
-                      title="重命名 / 修改型号"
+                      title={t('Rename / edit model', '重命名 / 修改型号')}
+                      aria-label={t('Rename / edit model', '重命名 / 修改型号')}
                       onClick={() => openRenameDialog(selectedBoard)}
                     >
                       <Pencil className="size-3.5" />
@@ -916,7 +1027,18 @@ export function BoardsView({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {workspaceAnalysis.hasBom && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleDownloadBoardBom(selectedBoard)}
+                    >
+                      <Download className="size-3.5" />
+                      {t('Download BOM', '下载 BOM')}
+                    </Button>
+                  )}
                   <BomHistoryDialog key={selectedBoard.id} boardId={selectedBoard.id} onLoad={onGetVersions} />
                   {!editingBom && <Button size="sm" onClick={() => setEditingBom(true)}>
                     <Pencil /> {t('Edit BOM', '编辑 BOM 表格')}
@@ -926,11 +1048,13 @@ export function BoardsView({
 
               {editingBom ? <Suspense fallback={<p role="status" className="p-4">{t('Loading grid editor…', '加载表格编辑器…')}</p>}>
                 <BomGridEditor board={selectedBoard} onDirty={setDirtyBom} onSaving={setSavingBom}
-                  onCancel={leaveEditor} onSave={onSaveBoardBom} onSaved={() => {
+                  onCancel={() => requestLeaveEditor('editor')} onSave={onSaveBoardBom} onSaved={() => {
                     setEditingBom(false)
                     setDirtyBom(false)
                     setWorkspaceError('')
-                    setWorkspaceNotice(t('BOM saved and recalculated.', 'BOM 已保存，齐套数量已重新核算。'))
+                    const msg = t('BOM saved and recalculated.', 'BOM 已保存，齐套数量已重新核算。')
+                    setWorkspaceNotice(msg)
+                    toast.success(msg)
                   }} />
               </Suspense> : (
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:grid md:grid-cols-[330px_minmax(0,1fr)] md:overflow-hidden">
@@ -944,6 +1068,7 @@ export function BoardsView({
                         type="button"
                         variant="outline"
                         size="icon"
+                        aria-label={t('Decrease planned quantity', '减少计划套数')}
                         className="size-9 shrink-0"
                         onClick={() =>
                           setPlannedQtyInput(String(Math.max(1, plannedQty - 1)))
@@ -963,6 +1088,7 @@ export function BoardsView({
                         type="button"
                         variant="outline"
                         size="icon"
+                        aria-label={t('Increase planned quantity', '增加计划套数')}
                         className="size-9 shrink-0"
                         onClick={() => setPlannedQtyInput(String(plannedQty + 1))}
                       >
@@ -1078,6 +1204,36 @@ export function BoardsView({
                       value={buildNote}
                       onChange={(e) => setBuildNote(e.target.value)}
                     />
+                    {/* Endsley L3 Projection: post-build depletion & cross-board shared-part impact */}
+                    {workspaceAnalysis.hasBom && (workspaceAnalysis.willDepleteCount > 0 || workspaceAnalysis.willDropBelowSafeCount > 0 || workspaceAnalysis.affectedOtherBoards.length > 0) && (
+                      <div className="space-y-1 rounded-md border border-amber-500/35 bg-amber-50/50 px-2.5 py-2 text-[11px] dark:bg-amber-950/20">
+                        <div className="flex items-center gap-1 font-medium text-amber-800 dark:text-amber-300">
+                          <AlertTriangle className="size-3.5 shrink-0" />
+                          <span>{t(`Build Impact Preview (${plannedQty}x)`, `出板 ${plannedQty} 套后的库存影响推演`)}</span>
+                        </div>
+                        {(workspaceAnalysis.willDepleteCount > 0 || workspaceAnalysis.willDropBelowSafeCount > 0) && (
+                          <p className="text-muted-foreground">
+                            {t(
+                              `${workspaceAnalysis.willDepleteCount} part(s) will hit 0; ${workspaceAnalysis.willDropBelowSafeCount} will drop below safe min.`,
+                              `预计 ${workspaceAnalysis.willDepleteCount} 项料号归零，${workspaceAnalysis.willDropBelowSafeCount} 项跌破安全库存。`
+                            )}
+                          </p>
+                        )}
+                        {workspaceAnalysis.affectedOtherBoards.length > 0 && (
+                          <div className="space-y-0.5 pt-0.5 text-muted-foreground">
+                            {workspaceAnalysis.affectedOtherBoards.slice(0, 3).map((ab) => (
+                              <div key={ab.id} className="truncate">
+                                {t(
+                                  `Shared-part impact · ${ab.name}: ${ab.beforeKits} → ${ab.afterKits} kits`,
+                                  `共用料影响 · ${ab.name} 可打套数：${ab.beforeKits} → ${ab.afterKits} 套`
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {workspaceAnalysis.shortageCount > 0 && (
                       <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                         <input
@@ -1089,15 +1245,26 @@ export function BoardsView({
                       </label>
                     )}
                     <Button
-                      variant="secondary"
+                      variant={allowNegative && workspaceAnalysis.shortageCount > 0 ? 'destructive' : 'secondary'}
                       className="w-full"
                       disabled={!workspaceAnalysis.hasBom || buildSubmitting}
-                      onClick={() => void handleConfirmBuild()}
+                      onClick={() => {
+                        if (allowNegative && workspaceAnalysis.shortageCount > 0) {
+                          setConfirmForceBuildOpen(true)
+                        } else {
+                          void handleConfirmBuild()
+                        }
+                      }}
                     >
                       <PackageMinus />
                       {buildSubmitting
                         ? t('Deducting…', '正在扣减库存…')
-                        : t(`Record Build (${plannedQty}x)`, `确认出板 ${plannedQty} 套并扣减库存`)}
+                        : allowNegative && workspaceAnalysis.shortageCount > 0
+                          ? t(
+                              `Force Build (${plannedQty}x · ${workspaceAnalysis.shortageCount} floored)`,
+                              `强制出板 ${plannedQty} 套（${workspaceAnalysis.shortageCount} 项扣至 0）`
+                            )
+                          : t(`Record Build (${plannedQty}x)`, `确认出板 ${plannedQty} 套并扣减库存`)}
                     </Button>
                   </div>
 
@@ -1140,11 +1307,12 @@ export function BoardsView({
                       <span className="font-medium">
                         {t(`BOM Readiness Grid (${plannedQty}x)`, `BOM 齐套对照网格（按 ${plannedQty} 套核算）`)}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                        {t('Green = OK', '绿色 = 库存够')}
+                      <span className="inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                        {t('Neutral = OK', '中性灰 = 齐套')}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[11px] text-red-800 dark:bg-red-950 dark:text-red-300">
-                        {t('Red = Short', '红色 = 缺料')}
+                      <span className="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-medium text-red-800 dark:bg-red-950 dark:text-red-300">
+                        <AlertTriangle className="size-3" />
+                        {t('Red = Short', '红色高亮 = 缺料异常')}
                       </span>
                     </div>
 
@@ -1210,8 +1378,8 @@ export function BoardsView({
                               onClick={() => setHistoryCode(row.line.lcscCode)}
                               className={
                                 row.isOk
-                                  ? 'bg-emerald-50/75 text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100'
-                                  : 'bg-red-50/85 text-red-950 dark:bg-red-950/35 dark:text-red-100'
+                                  ? 'bg-background hover:bg-muted/30'
+                                  : 'border-l-2 border-l-destructive bg-red-50/80 text-red-950 dark:bg-red-950/35 dark:text-red-100'
                               }
                             >
                               <td className="border border-border px-2 py-1.5 text-center tabular-nums text-muted-foreground">
@@ -1221,7 +1389,7 @@ export function BoardsView({
                                 <CopyPartNumber code={row.line.lcscCode} />
                               </td>
                               <td className="border border-border px-2.5 py-1.5 font-sans font-medium">
-                                <button type="button" title="查看物料行情">{row.line.name || '查看行情'}</button>
+                                <button type="button" title={t('View price history', '查看物料行情')}>{row.line.name || t('Price Chart', '查看行情')}</button>
                               </td>
                               <td className="border border-border px-2.5 py-1.5 text-muted-foreground">
                                 {row.line.footprint}
@@ -1239,28 +1407,28 @@ export function BoardsView({
                                 {row.stock}
                               </td>
                               <td className="border border-border px-2.5 py-1.5 text-right tabular-nums text-muted-foreground">
-                                {row.market?.jlcStock.toLocaleString('zh-CN') ?? '待查询'}
+                                {row.market?.jlcStock.toLocaleString('zh-CN') ?? t('Pending', '待查询')}
                               </td>
                               <td className="border border-border px-2.5 py-1.5 text-right tabular-nums text-muted-foreground">
                                 {row.market && row.market.priceCny > 0 ? '¥' + row.market.priceCny.toFixed(4) : '—'}
                               </td>
                               <td
                                 className={`border border-border px-2.5 py-1.5 text-right font-bold tabular-nums ${
-                                  row.isOk ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'
+                                  row.isOk ? 'text-muted-foreground' : 'text-red-600 dark:text-red-400'
                                 }`}
                               >
-                                {row.isOk ? 0 : row.shortage}
+                                {row.isOk ? '—' : row.shortage}
                               </td>
                               <td className="border border-border px-2 py-1.5 text-center">
-                                <span
-                                  className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                                    row.isOk
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-red-600 text-white'
-                                  }`}
-                                >
-                                  {row.isOk ? t('OK', '齐套') : t(`Short ${row.shortage}`, `缺 ${row.shortage}`)}
-                                </span>
+                                {row.isOk ? (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                    ✓ {t('OK', '齐套')}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[11px] font-medium text-white">
+                                    ▲ {t(`Short ${row.shortage}`, `缺 ${row.shortage}`)}
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -1275,6 +1443,42 @@ export function BoardsView({
           )}
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmDiscardTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDiscardTarget(null)
+        }}
+        title={t('Discard unsaved BOM edits?', '放弃未保存的 BOM 修改？')}
+        description={t(
+          'Your unsaved spreadsheet changes will be lost.',
+          '退出后当前未保存的表格修改将会丢失。'
+        )}
+        confirmLabel={t('Discard', '确认放弃')}
+        onConfirm={() => {
+          const target = confirmDiscardTarget
+          setConfirmDiscardTarget(null)
+          setEditingBom(false)
+          setDirtyBom(false)
+          if (target === 'workspace') setSelectedBoardId(null)
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmForceBuildOpen}
+        onOpenChange={setConfirmForceBuildOpen}
+        title={t(`Force build ${plannedQty}x sets?`, `确认强制出板 ${plannedQty} 套？`)}
+        description={t(
+          `${workspaceAnalysis?.shortageCount ?? 0} shortage item(s) will be floored to 0 in your inventory. This cannot be undone automatically.`,
+          `当前仍有 ${workspaceAnalysis?.shortageCount ?? 0} 项缺料，强制出板将把这些料号库存扣至 0。请确认是否继续。`
+        )}
+        confirmLabel={t('Force Build & Deduct', '确认强制扣库')}
+        busy={buildSubmitting}
+        onConfirm={() => {
+          setConfirmForceBuildOpen(false)
+          void handleConfirmBuild()
+        }}
+      />
 
       <Dialog
         open={renameTarget !== null}

@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   CircuitBoard,
+  Download,
   ExternalLink,
   Flag,
   Flame,
@@ -15,6 +16,7 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  Upload,
   UserPlus,
 } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -48,6 +50,7 @@ import {
 } from '@/components/ui/table'
 import { apiJson, resolveApiUrl } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
+import { toast } from '@/lib/toast'
 import type {
   BoardDesignItem,
   NavSection,
@@ -123,6 +126,9 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
   const [coverPreviewUrl, setCoverPreviewUrl] = useState('')
   const [uploadingCover, setUploadingCover] = useState(false)
   const coverInputRef = useRef<HTMLInputElement>(null)
+  const bomFileInputRef = useRef<HTMLInputElement>(null)
+  const [importingBom, setImportingBom] = useState(false)
+  const [bomImportNote, setBomImportNote] = useState('')
   const [draftBom, setDraftBom] = useState<DraftBomRow[]>([
     { lcscCode: '', partName: '', specFootprint: '', qtyPerBoard: 1, designators: '', remark: '' },
   ])
@@ -241,6 +247,68 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
     }
   }
 
+  async function handleBomFileUpload(file: File | null) {
+    if (!file) return
+    setImportingBom(true)
+    setErr('')
+    setBomImportNote('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await apiJson<{
+        ok: boolean
+        filename: string
+        totalLines: number
+        catalogMatchedCount: number
+        items: DraftBomRow[]
+      }>('/studio/api/pcb-market/parse-bom', { method: 'POST', body: form }, token)
+      setDraftBom(
+        res.items.map((row) => ({
+          lcscCode: row.lcscCode || '',
+          partName: row.partName || row.lcscCode || '',
+          specFootprint: row.specFootprint || '-',
+          qtyPerBoard: Math.max(1, Number(row.qtyPerBoard) || 1),
+          designators: row.designators || '',
+          remark: row.remark || '',
+        }))
+      )
+      if (!title.trim()) {
+        const cleanTitle = file.name
+          .replace(/\.(csv|tsv|txt|xls|xlsx)$/i, '')
+          .replace(/^bom[_\-\s]*/i, '')
+          .trim()
+        if (cleanTitle) setTitle(cleanTitle)
+      }
+      const note = t(
+        `Imported ${res.totalLines} BOM lines from ${file.name} (${res.catalogMatchedCount} matched LCSC catalog).`,
+        `已从 ${file.name} 导入 ${res.totalLines} 行 BOM（其中 ${res.catalogMatchedCount} 项匹配立创元件库）。`
+      )
+      setBomImportNote(note)
+      toast.success(note)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      setErr(message)
+      toast.error(message)
+    } finally {
+      setImportingBom(false)
+    }
+  }
+
+  function handleDownloadBomTemplate() {
+    const csv =
+      '\uFEFF嘉立创编号,器件名称,封装,位号,单板用量,备注\n' +
+      'C25804,10kΩ ±1% 1/10W,0603,"R1,R2",2,\n' +
+      'C14663,100nF 50V X7R,0603,"C1,C2,C3",3,\n' +
+      ',定制 CNC 铝壳 / Custom Enclosure,CNC,-,1,非标件可留空立创编号\n'
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'cookstash-pcb-bom-template.csv'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   async function handleCreateListing(e: React.FormEvent) {
     e.preventDefault()
     setPublishing(true)
@@ -298,6 +366,7 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
       setDraftBom([
         { lcscCode: '', partName: '', specFootprint: '', qtyPerBoard: 1, designators: '', remark: '' },
       ])
+      setBomImportNote('')
       setDraftLinks([])
       setMsg(t(`Published "${created.title}" to PCB Plaza.`, `已发布「${created.title}」到 PCB 广场。`))
       await loadListings()
@@ -538,6 +607,8 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
                   <img
                     src={resolveApiUrl(item.coverImageUrl)}
                     alt={item.title}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                 </div>
@@ -758,23 +829,67 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
 
             {/* Structured BOM Editor */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>{t('BOM Recipe Lines *', '配料表（BOM 清单）*')}</Label>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() =>
-                    setDraftBom((prev) => [
-                      ...prev,
-                      { lcscCode: '', partName: '', specFootprint: '', qtyPerBoard: 1, designators: '', remark: '' },
-                    ])
-                  }
-                >
-                  <Plus className="size-3.5" />
-                  {t('Add Part', '添加元件')}
-                </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Label>{t('BOM Recipe Lines *', '配料表（BOM 清单）*')}</Label>
+                  <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
+                    {t(`${draftBom.filter((r) => r.partName.trim() || r.lcscCode.trim()).length} lines`, `${draftBom.filter((r) => r.partName.trim() || r.lcscCode.trim()).length} 行`)}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    ref={bomFileInputRef}
+                    type="file"
+                    accept=".csv,.tsv,.txt,.xls,.xlsx"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleBomFileUpload(e.target.files?.[0] ?? null)
+                      e.target.value = ''
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={importingBom}
+                    onClick={() => bomFileInputRef.current?.click()}
+                  >
+                    <Upload className="size-3.5" />
+                    {importingBom
+                      ? t('Parsing…', '解析中…')
+                      : t('Import BOM (CSV/Excel)', '导入 BOM (CSV/Excel)')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    title={t('Download CSV BOM template', '下载 BOM 模板 CSV')}
+                    onClick={handleDownloadBomTemplate}
+                  >
+                    <Download className="size-3.5" />
+                    {t('Template', '模板')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      setDraftBom((prev) => [
+                        ...prev,
+                        { lcscCode: '', partName: '', specFootprint: '', qtyPerBoard: 1, designators: '', remark: '' },
+                      ])
+                    }
+                  >
+                    <Plus className="size-3.5" />
+                    {t('Add Part', '添加元件')}
+                  </Button>
+                </div>
               </div>
+              {bomImportNote && (
+                <div className="rounded-md border border-emerald-500/35 bg-emerald-50/70 px-2.5 py-1.5 text-xs text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  {bomImportNote}
+                </div>
+              )}
               <div className="max-h-56 space-y-2 overflow-y-auto rounded-md border p-2">
                 {draftBom.map((row, idx) => (
                   <div
@@ -838,6 +953,8 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
                       type="button"
                       size="icon-xs"
                       variant="ghost"
+                      aria-label={t('Remove BOM row', '删除此行')}
+                      title={t('Remove row', '删除此行')}
                       onClick={() =>
                         setDraftBom((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))
                       }
@@ -895,6 +1012,8 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
                     type="button"
                     size="icon-xs"
                     variant="ghost"
+                    aria-label={t('Remove external link', '移除外链')}
+                    title={t('Remove link', '移除外链')}
                     onClick={() => setDraftLinks((prev) => prev.filter((_, i) => i !== idx))}
                   >
                     <Trash2 className="size-3.5" />
@@ -964,6 +1083,8 @@ export function PcbPlazaView({ token, currentMember, myBoards, onNavigate }: Pcb
                   <img
                     src={resolveApiUrl(detail.coverImageUrl)}
                     alt={detail.title}
+                    loading="lazy"
+                    decoding="async"
                     className="max-h-72 w-full object-contain"
                   />
                 </div>

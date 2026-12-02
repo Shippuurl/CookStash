@@ -6,6 +6,9 @@
   },
   "nav": {
     "workspace": "Workspace",
+    "groupWorkbench": "Workbench",
+    "groupCommunity": "Community",
+    "groupSystem": "AI & System",
     "overview": "Overview",
     "bom": "Inventory",
     "catalog": "LCSC Catalog",

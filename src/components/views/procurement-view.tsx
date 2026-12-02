@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Check, Download, Search, ShoppingCart, Trash2 } from 'lucide-react'
+import { Check, Download, Search, ShoppingCart, Sparkles, Trash2 } from 'lucide-react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,10 +17,13 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useI18n } from '@/lib/i18n'
-import type { PurchaseReceipt, PurchaseRequestItem } from '@/types/studio'
+import { toast } from '@/lib/toast'
+import type { BoardDesignItem, BomInventoryItem, PurchaseReceipt, PurchaseRequestItem } from '@/types/studio'
 
 interface ProcurementViewProps {
   items: PurchaseRequestItem[]
+  boards?: BoardDesignItem[]
+  bomItems?: BomInventoryItem[]
   onUpdateItem: (
     id: string,
     patch: { orderQty?: number; status?: string; note?: string }
@@ -30,6 +34,8 @@ interface ProcurementViewProps {
 
 export function ProcurementView({
   items,
+  boards = [],
+  bomItems = [],
   onReceive,
   onUpdateItem,
   onDeleteItem,
@@ -38,6 +44,7 @@ export function ProcurementView({
   const [statusFilter, setStatusFilter] = useState<string>('全部')
   const [search, setSearch] = useState('')
   const [editingQty, setEditingQty] = useState<Record<string, string>>({})
+  const [pendingDelete, setPendingDelete] = useState<PurchaseRequestItem | null>(null)
 
   const [receiving, setReceiving] = useState<PurchaseRequestItem | null>(null)
   const [receipt, setReceipt] = useState<PurchaseReceipt>({ batchRef: '', location: '', quantity: 1 })
@@ -87,6 +94,48 @@ export function ProcurementView({
   const totalOrderUnits = items
     .filter((i) => i.status !== '已到货')
     .reduce((sum, i) => sum + i.orderQty - i.receivedQty, 0)
+
+  // Endsley L3: project which boards unlock extra buildable kits once open procurement arrives
+  const projectedUnlocks = useMemo(() => {
+    if (boards.length === 0 || items.length === 0) return []
+    const incomingByCode = new Map<string, number>()
+    for (const item of items) {
+      if (item.status === '已到货') continue
+      const rem = Math.max(0, item.orderQty - item.receivedQty)
+      if (rem <= 0) continue
+      const code = item.lcscCode.toUpperCase()
+      incomingByCode.set(code, (incomingByCode.get(code) ?? 0) + rem)
+    }
+    if (incomingByCode.size === 0) return []
+
+    const stockMap = new Map<string, number>()
+    for (const part of bomItems) {
+      const code = part.lcscCode.toUpperCase()
+      stockMap.set(code, (stockMap.get(code) ?? 0) + part.quantity)
+    }
+
+    const unlocks: { id: string; name: string; before: number; after: number }[] = []
+    for (const board of boards) {
+      const lines = board.materialLines && board.materialLines.length > 0 ? board.materialLines : board.bomPreview
+      if (!lines || lines.length === 0) continue
+      let before = Infinity
+      let after = Infinity
+      for (const line of lines) {
+        if (line.qtyPerBoard <= 0) continue
+        const code = line.lcscCode.toUpperCase()
+        const cur = stockMap.get(code) ?? 0
+        const inc = incomingByCode.get(code) ?? 0
+        before = Math.min(before, Math.floor(cur / line.qtyPerBoard))
+        after = Math.min(after, Math.floor((cur + inc) / line.qtyPerBoard))
+      }
+      const b = Number.isFinite(before) ? before : 0
+      const a = Number.isFinite(after) ? after : 0
+      if (a > b) {
+        unlocks.push({ id: board.id, name: board.name, before: b, after: a })
+      }
+    }
+    return unlocks.sort((a, b) => (b.after - b.before) - (a.after - a.before))
+  }, [boards, bomItems, items])
 
   function handleExportCsv() {
     const rows = filtered.map((item) => [
@@ -178,6 +227,20 @@ export function ProcurementView({
           </CardContent>
         </Card>
       </div>
+
+      {projectedUnlocks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-950 dark:bg-emerald-950/25 dark:text-emerald-200">
+          <Sparkles className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span className="font-medium">
+            {t('Projected unlocks once received:', '全部到货后预计解锁出板：')}
+          </span>
+          {projectedUnlocks.slice(0, 4).map((u) => (
+            <Badge key={u.id} variant="secondary" className="font-mono text-[11px]">
+              {u.name} ({u.before} → {u.after} {t('sets', '套')}, +{u.after - u.before})
+            </Badge>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs value={statusFilter} onValueChange={setStatusFilter}>
@@ -316,7 +379,8 @@ export function ProcurementView({
                             variant="ghost"
                             size="xs"
                             disabled={item.receivedQty > 0}
-                            onClick={() => void onDeleteItem(item.id)}
+                            aria-label={t(`Delete procurement ${item.lcscCode}`, `删除采购记录 ${item.lcscCode}`)}
+                            onClick={() => setPendingDelete(item)}
                           >
                             <Trash2 className="size-3.5 text-muted-foreground" />
                           </Button>
@@ -353,6 +417,30 @@ export function ProcurementView({
           </form>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+        title={t('Remove procurement line?', '确认删除采购记录？')}
+        description={
+          pendingDelete
+            ? t(
+                `Remove ${pendingDelete.lcscCode} (${pendingDelete.name}, qty ${pendingDelete.orderQty}) from the procurement queue?`,
+                `将从待确认采购清单中移除 ${pendingDelete.lcscCode}（${pendingDelete.name}，拟采 ${pendingDelete.orderQty} 件）。`
+              )
+            : ''
+        }
+        confirmLabel={t('Delete', '确认删除')}
+        destructive
+        onConfirm={async () => {
+          if (!pendingDelete) return
+          const target = pendingDelete
+          setPendingDelete(null)
+          await onDeleteItem(target.id)
+          toast.info(t(`Removed ${target.lcscCode}`, `已移除采购项 ${target.lcscCode}`))
+        }}
+      />
     </div>
   )
 }

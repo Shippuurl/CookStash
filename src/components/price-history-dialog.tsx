@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { PartGallery } from '@/components/part-gallery'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { PriceHistoryPoint } from '@/types/studio'
@@ -129,14 +129,14 @@ export function PriceHistoryDialog({ lcscCode, partTitle, revision, loadPoints, 
   ]
 
   return (
-    <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-      <DialogContent className="flex h-[92dvh] max-h-[940px] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl">
-        <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:px-7 sm:py-5">
-          <div className="flex items-center gap-3"><DialogTitle>物料行情</DialogTitle><Badge variant="secondary">立创商城</Badge></div>
-          <DialogDescription className="break-words"><strong className="font-mono text-foreground">{lcscCode}</strong>
+    <Sheet open onOpenChange={open => { if (!open) onClose() }}>
+      <SheetContent side="right" className="flex h-full w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+        <SheetHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:px-6 sm:py-5">
+          <div className="flex items-center gap-3"><SheetTitle>物料行情</SheetTitle><Badge variant="secondary">立创商城</Badge></div>
+          <SheetDescription className="break-words"><strong className="font-mono text-foreground">{lcscCode}</strong>
             {partTitle && partTitle !== lcscCode && ' · ' + partTitle}
-          </DialogDescription>
-        </DialogHeader>
+          </SheetDescription>
+        </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
           <PartGallery key={lcscCode} code={lcscCode} revision={revision} />
           {failed ? (
@@ -192,7 +192,7 @@ export function PriceHistoryDialog({ lcscCode, partTitle, revision, loadPoints, 
             </div>
           )}
         </div>
-      </DialogContent>
-    </Dialog>
+      </SheetContent>
+    </Sheet>
   )
 }

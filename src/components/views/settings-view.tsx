@@ -10,6 +10,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -24,6 +25,7 @@ import { Label } from '@/components/ui/label'
 import { apiJson } from '@/lib/api'
 import { copyText } from '@/lib/copy-text'
 import { useI18n } from '@/lib/i18n'
+import { toast } from '@/lib/toast'
 import type { StudioMember } from '@/types/studio'
 
 interface SettingsViewProps {
@@ -83,6 +85,14 @@ export function SettingsView({
   const [backupError, setBackupError] = useState('')
   const [busy, setBusy] = useState(false)
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
+  const [pendingRestore, setPendingRestore] = useState<{
+    fileName: string
+    bomItems: unknown[]
+    boards: unknown[]
+    footprints: unknown[]
+  } | null>(null)
+  const [revokeTargetCode, setRevokeTargetCode] = useState<string | null>(null)
+  const [removePeerTarget, setRemovePeerTarget] = useState<FederationPeerRecord | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const loadSettingsData = useCallback(async () => {
@@ -123,6 +133,7 @@ export function SettingsView({
   function markCopied(key: string, text: string) {
     void copyText(text)
     setCopiedKey(key)
+    toast.success(t('Copied to clipboard.', '已复制到剪贴板。'), { durationMs: 2000 })
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1500)
   }
 
@@ -150,27 +161,40 @@ export function SettingsView({
       )
       setInviteNote('')
       await loadSettingsData()
+      toast.success(t('Invite code generated.', '已生成新的注册邀请码。'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setInviteBusy(false)
     }
   }
 
   async function handleRevokeInvite(code: string) {
-    await apiJson(
-      `/studio/api/admin/register-invites/${encodeURIComponent(code)}/revoke`,
-      { method: 'POST' },
-      token
-    )
-    await loadSettingsData()
+    try {
+      await apiJson(
+        `/studio/api/admin/register-invites/${encodeURIComponent(code)}/revoke`,
+        { method: 'POST' },
+        token
+      )
+      await loadSettingsData()
+      toast.info(t(`Invite ${code} revoked.`, `邀请码 ${code} 已立即注销。`))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
   }
 
   async function handleDeleteInvite(code: string) {
-    await apiJson(
-      `/studio/api/admin/register-invites/${encodeURIComponent(code)}`,
-      { method: 'DELETE' },
-      token
-    )
-    await loadSettingsData()
+    try {
+      await apiJson(
+        `/studio/api/admin/register-invites/${encodeURIComponent(code)}`,
+        { method: 'DELETE' },
+        token
+      )
+      await loadSettingsData()
+      toast.info(t(`Invite ${code} removed.`, `已清理邀请码记录 ${code}。`))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
   }
 
   async function handleAddPeer(e: React.FormEvent) {
@@ -253,7 +277,6 @@ export function SettingsView({
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    setBusy(true)
     setBackupError('')
     setBackupNotice('')
     try {
@@ -262,6 +285,28 @@ export function SettingsView({
         boards?: unknown[]
         footprints?: unknown[]
       }
+      // Endsley L3 Dry-Run Preview before mutating inventory/boards/footprints
+      setPendingRestore({
+        fileName: file.name,
+        bomItems: Array.isArray(parsed.bomItems) ? parsed.bomItems : [],
+        boards: Array.isArray(parsed.boards) ? parsed.boards : [],
+        footprints: Array.isArray(parsed.footprints) ? parsed.footprints : [],
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setBackupError(msg)
+      toast.error(msg)
+    }
+  }
+
+  async function confirmExecuteRestore() {
+    if (!pendingRestore) return
+    const payload = pendingRestore
+    setPendingRestore(null)
+    setBusy(true)
+    setBackupError('')
+    setBackupNotice('')
+    try {
       const res = await apiJson<{
         ok: boolean
         bomImported: number
@@ -274,22 +319,24 @@ export function SettingsView({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             mode: importMode,
-            bomItems: parsed.bomItems ?? [],
-            boards: parsed.boards ?? [],
-            footprints: parsed.footprints ?? [],
+            bomItems: payload.bomItems,
+            boards: payload.boards,
+            footprints: payload.footprints,
           }),
         },
         token
       )
       await onDataRestored()
-      setBackupNotice(
-        t(
-          `Restored (${importMode}): ${res.bomImported} parts, ${res.boardsImported} boards, ${res.footprintsImported} footprints.`,
-          `导入成功：料库 ${res.bomImported} 项、板卡 ${res.boardsImported} 块、封装 ${res.footprintsImported} 个。`
-        )
+      const msg = t(
+        `Restored (${importMode}): ${res.bomImported} parts, ${res.boardsImported} boards, ${res.footprintsImported} footprints.`,
+        `导入成功：料库 ${res.bomImported} 项、板卡 ${res.boardsImported} 块、封装 ${res.footprintsImported} 个。`
       )
+      setBackupNotice(msg)
+      toast.success(msg)
     } catch (err) {
-      setBackupError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setBackupError(msg)
+      toast.error(msg)
     } finally {
       setBusy(false)
     }
@@ -415,7 +462,7 @@ export function SettingsView({
                             <Button
                               size="xs"
                               variant="destructive"
-                              onClick={() => void handleRevokeInvite(inv.code)}
+                              onClick={() => setRevokeTargetCode(inv.code)}
                             >
                               <Ban className="size-3" />
                               {t('Revoke Now', '立即注销')}
@@ -425,6 +472,8 @@ export function SettingsView({
                           <Button
                             size="icon-xs"
                             variant="ghost"
+                            aria-label={t(`Delete invite ${inv.code}`, `删除邀请码 ${inv.code}`)}
+                            title={t('Delete record', '删除记录')}
                             className="text-muted-foreground hover:text-destructive"
                             onClick={() => void handleDeleteInvite(inv.code)}
                           >
@@ -521,8 +570,10 @@ export function SettingsView({
                     <Button
                       size="icon-xs"
                       variant="ghost"
+                      aria-label={t(`Remove peer ${p.displayName}`, `移除共享料场 ${p.displayName}`)}
+                      title={t('Disconnect peer', '断开共享料场')}
                       className="text-destructive hover:text-destructive"
-                      onClick={() => void handleRemovePeer(p.id)}
+                      onClick={() => setRemovePeerTarget(p)}
                     >
                       <Trash2 className="size-3.5" />
                     </Button>
@@ -607,6 +658,70 @@ export function SettingsView({
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={revokeTargetCode !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTargetCode(null)
+        }}
+        title={t(`Revoke invite ${revokeTargetCode ?? ''}?`, `立即注销邀请码 ${revokeTargetCode ?? ''}？`)}
+        description={t(
+          'Once revoked, nobody can register with this invite code anymore.',
+          '注销后该邀请码立即失效，后续使用此码的新注册将被全部拦截。'
+        )}
+        confirmLabel={t('Revoke Now', '确认立即注销')}
+        onConfirm={() => {
+          const code = revokeTargetCode
+          setRevokeTargetCode(null)
+          if (code) void handleRevokeInvite(code)
+        }}
+      />
+
+      <ConfirmDialog
+        open={removePeerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemovePeerTarget(null)
+        }}
+        title={t(`Disconnect "${removePeerTarget?.displayName ?? ''}"?`, `断开共享料场「${removePeerTarget?.displayName ?? ''}」？`)}
+        description={t(
+          `Remove ${removePeerTarget?.peerUrl ?? ''} from your connected shared markets? You can re-add its URL anytime.`,
+          `移除后将不再聚合展示 ${removePeerTarget?.peerUrl ?? ''} 的公开需求与配方（随时可重新接入）。`
+        )}
+        confirmLabel={t('Disconnect', '确认断开')}
+        onConfirm={() => {
+          const peer = removePeerTarget
+          setRemovePeerTarget(null)
+          if (peer) {
+            void handleRemovePeer(peer.id).then(() => {
+              toast.info(t(`Disconnected ${peer.displayName}.`, `已断开共享料场「${peer.displayName}」。`))
+            })
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingRestore !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRestore(null)
+        }}
+        destructive={importMode === 'replace'}
+        title={
+          importMode === 'replace'
+            ? t('Replace your stash with JSON backup?', '确认以备份覆盖本人库？')
+            : t('Merge JSON backup into your stash?', '确认合并恢复 JSON 备份？')
+        }
+        description={
+          pendingRestore
+            ? t(
+                `File "${pendingRestore.fileName}" contains ${pendingRestore.bomItems.length} parts, ${pendingRestore.boards.length} boards, and ${pendingRestore.footprints.length} footprints. ${importMode === 'replace' ? 'Replace mode will overwrite your existing personal records.' : 'Merge mode will add missing items and update existing ones.'}`,
+                `备份文件「${pendingRestore.fileName}」包含 ${pendingRestore.bomItems.length} 项料库、${pendingRestore.boards.length} 块板卡、${pendingRestore.footprints.length} 个封装。${importMode === 'replace' ? '当前为「覆盖本人库」策略，会替换你名下已有数据！' : '当前为「合并更新」策略，将保留现有数据并合并补全。'}`
+              )
+            : ''
+        }
+        confirmLabel={importMode === 'replace' ? t('Overwrite & Restore', '确认覆盖恢复') : t('Merge & Restore', '确认合并恢复')}
+        busy={busy}
+        onConfirm={() => void confirmExecuteRestore()}
+      />
     </div>
   )
 }

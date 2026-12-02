@@ -72,10 +72,10 @@ class TestPhase1SocialAndPlaza(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 )
             ]
-        self.assertEqual(ver, 8)
+        self.assertEqual(ver, 9)
         self.assertEqual(jmode.lower(), "wal")
         self.assertEqual(bto, 5000)
-        self.assertEqual(len(tables), 33)
+        self.assertEqual(len(tables), 34)
 
     def test_02_two_layer_profiles_and_bilateral_friendships(self) -> None:
         tok_a, mem_a = self._register("alice_chef", name="Alice")
@@ -455,6 +455,67 @@ class TestPhase1SocialAndPlaza(unittest.TestCase):
             self.assertEqual(r3.json()["endpoints"], {})
         finally:
             os.environ["STUDIO_DEPLOYMENT_PROFILE"] = "community"
+
+    def test_06_parse_pcb_bom_upload(self) -> None:
+        import io
+        import openpyxl
+
+        login = self.client.post("/studio/api/auth/login", json={"username": "alice_chef", "password": "pass1234"})
+        ha = {"Authorization": f"Bearer {login.json()['token']}"}
+
+        # 1. UTF-8 CSV with BOM preamble + catalog & non-catalog custom part
+        csv_text = (
+            "PCB BOM Export\n"
+            "嘉立创编号,器件名称,封装,位号,单板用量,备注\n"
+            "C25804,10k 电阻,0603,\"R1,R2\",2,\n"
+            ",定制 CNC 外壳,CNC,-,1,手工采购\n"
+        )
+        r_csv = self.client.post(
+            "/studio/api/pcb-market/parse-bom",
+            headers=ha,
+            files={"file": ("demo-board.csv", csv_text.encode("utf-8-sig"), "text/csv")},
+        )
+        self.assertEqual(r_csv.status_code, 200, r_csv.text)
+        j_csv = r_csv.json()
+        self.assertEqual(j_csv["totalLines"], 2)
+        self.assertEqual(j_csv["catalogMatchedCount"], 1)
+        self.assertEqual(j_csv["items"][0]["lcscCode"], "C25804")
+        self.assertEqual(j_csv["items"][0]["qtyPerBoard"], 2)
+        self.assertEqual(j_csv["items"][1]["lcscCode"], "")
+        self.assertEqual(j_csv["items"][1]["partName"], "定制 CNC 外壳")
+
+        # 2. GB18030 CSV (typical EasyEDA Windows export)
+        gbk_csv = "商品编号,名称,封装,位号,数量\nC14663,100nF 贴片电容,0603,C1 C2 C3,3\n".encode("gb18030")
+        r_gbk = self.client.post(
+            "/studio/api/pcb-market/parse-bom",
+            headers=ha,
+            files={"file": ("lceda_gbk.csv", gbk_csv, "text/csv")},
+        )
+        self.assertEqual(r_gbk.status_code, 200, r_gbk.text)
+        self.assertEqual(r_gbk.json()["items"][0]["lcscCode"], "C14663")
+        self.assertEqual(r_gbk.json()["items"][0]["qtyPerBoard"], 3)
+
+        # 3. Excel .xlsx upload
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["LCSC Part", "Comment", "Footprint", "Designator", "Quantity"])
+        ws.append(["C25804", "10k", "0603", "R1,R2,R3,R4", 4])
+        buf = io.BytesIO()
+        wb.save(buf)
+        r_xlsx = self.client.post(
+            "/studio/api/pcb-market/parse-bom",
+            headers=ha,
+            files={
+                "file": (
+                    "board.xlsx",
+                    buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(r_xlsx.status_code, 200, r_xlsx.text)
+        self.assertEqual(r_xlsx.json()["totalLines"], 1)
+        self.assertEqual(r_xlsx.json()["items"][0]["qtyPerBoard"], 4)
 
 
 if __name__ == "__main__":

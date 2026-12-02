@@ -10,10 +10,23 @@ export interface McpToolMeta {
   name: string
   category: string
   readOnly: boolean
+  destructive?: boolean
   titleEn: string
   titleZh: string
   description: string
+  descriptionZh?: string
   inputSchema: Record<string, unknown>
+}
+
+export interface McpAuditLogItem {
+  id: string
+  clientName: string
+  transport: string
+  toolName: string
+  argsSummary: string
+  isError: boolean
+  resultSummary: string
+  createdAt: string
 }
 
 export interface McpActiveClient {
@@ -38,12 +51,45 @@ export interface McpBridgeStatus {
   tools: McpToolMeta[]
   hasApiKey: boolean
   apiKeyPrefix: string
+  apiKeyScope?: 'read_only' | 'read_write'
   apiKeyCreatedAt: string
   apiKeyLastUsedAt: string
   activeClients: McpActiveClient[]
+  recentAuditLogs?: McpAuditLogItem[]
   totalCalls: number
   lastSeenAt: string
 }
+
+export const AI_WORKFLOW_PROMPTS: { id: string; titleEn: string; titleZh: string; promptEn: string; promptZh: string }[] = [
+  {
+    id: 'which-board',
+    titleEn: 'Which board can I cook now?',
+    titleZh: '哪块板子现在就能炒？',
+    promptEn: 'Call `bom_list_boards` and tell me which board I can build right now with my current stock, plus the cheapest board to top up.',
+    promptZh: '请调用 `bom_list_boards`，告诉我现在手头库存可以直接打样哪块板子，以及补齐 1 套成本最低的是哪块。',
+  },
+  {
+    id: 'low-stock-plan',
+    titleEn: 'Summarize low-stock alerts',
+    titleZh: '梳理预警缺货与补货清单',
+    promptEn: 'Call `bom_list_inventory` with `low_stock_only=true`, group the low/zero stock parts by package, and suggest an order checklist.',
+    promptZh: '请调用 `bom_list_inventory`（`low_stock_only=true`），按封装分类汇总低于安全库存或零库存的料号并给出一份补货建议。',
+  },
+  {
+    id: 'plaza-compare',
+    titleEn: 'Compare PCB Plaza vs. my stash',
+    titleZh: '对比 PCB 广场配方算缺料',
+    promptEn: 'Call `plaza_list_pcbs`, pick the latest recipe, run `plaza_preview_shortage` against my stock, and tell me what parts I still need.',
+    promptZh: '请调用 `plaza_list_pcbs` 查看最新开源配方，再用 `plaza_preview_shortage` 对比我当前库存，列出还缺哪些元器件。',
+  },
+  {
+    id: 'peer-markets',
+    titleEn: 'Browse shared peer markets',
+    titleZh: '巡检跨节点共享料场',
+    promptEn: 'Call `federation_browse_feed` and summarize any open shortage demands or public PCB recipes from connected peer nodes.',
+    promptZh: '请调用 `federation_browse_feed`，帮我汇总已接入的外部共享料场里有哪些求料需求与公开 PCB 配方。',
+  },
+]
 
 const KEY_STORAGE_PREFIX = 'cookstash_mcp_api_key:'
 

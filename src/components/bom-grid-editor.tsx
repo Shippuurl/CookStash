@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { DataSheetGrid, createAddRowsComponent, createContextMenuComponent, createTextColumn, keyColumn } from 'react-datasheet-grid'
 import 'react-datasheet-grid/dist/style.css'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
+import { useI18n } from '@/lib/i18n'
 import { bomFields, downloadBomCsv, emptyBomRow, readBomCsv, validateBom } from '@/lib/board-bom-csv'
 import type { BomDraftRow } from '@/lib/board-bom-csv'
 import type { BoardBomLine, BoardDesignItem } from '@/types/studio'
@@ -30,6 +32,8 @@ interface Props {
 }
 
 export default function BomGridEditor({ board, onDirty, onSaving, onCancel, onSaved, onSave }: Props) {
+  const { t } = useI18n()
+  const [confirmEmptyOpen, setConfirmEmptyOpen] = useState(false)
   const [base] = useState(() => ({
     version: board.bomVersionId,
     rows: board.bomPreview.length ? board.bomPreview.map(line => ({
@@ -87,11 +91,14 @@ export default function BomGridEditor({ board, onDirty, onSaving, onCancel, onSa
       onSaving(false)
     }
   }
-  async function save() {
+  async function save(forceEmpty = false) {
     setError('')
     try {
       const lines = validateBom(rows)
-      if (!lines.length && base.rows.some(row => row.lcscCode) && !window.confirm('保存空 BOM 并生成新版本？')) return
+      if (!forceEmpty && !lines.length && base.rows.some(row => row.lcscCode)) {
+        setConfirmEmptyOpen(true)
+        return
+      }
       setBusy(true)
       onSaving(true)
       await onSave(board.id, base.version, lines, label)
@@ -99,25 +106,39 @@ export default function BomGridEditor({ board, onDirty, onSaving, onCancel, onSa
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      onSaving(false)
       setBusy(false)
+      onSaving(false)
     }
   }
 
-  return <section aria-label="BOM 表格编辑器" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+  return <section aria-label={t('BOM Grid Editor', 'BOM 表格编辑器')} className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" disabled={busy || !dirty} onClick={() => void save()}>保存版本</Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={onCancel}>返回核算</Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>导入 CSV</Button>
-      <input ref={input} aria-label="导入 BOM CSV" type="file" accept=".csv,text/csv" hidden onChange={e => {
+      <Button size="sm" disabled={busy || !dirty} onClick={() => void save()}>{t('Save Version', '保存版本')}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={onCancel}>{t('Back', '返回核算')}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>{t('Import CSV', '导入 CSV')}</Button>
+      <input ref={input} aria-label={t('Import BOM CSV', '导入 BOM CSV')} type="file" accept=".csv,text/csv" hidden onChange={e => {
         const file = e.target.files?.[0]
         e.target.value = ''
         if (file) void importFile(file)
       }} />
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => downloadBomCsv(rows, `${board.name}-BOM.csv`)}>导出 CSV</Button>
-      <Button size="sm" variant="ghost" disabled={busy || !past.length} onClick={undo}>撤销</Button>
-      <Button size="sm" variant="ghost" disabled={busy || !future.length} onClick={redo}>重做</Button>
-      {dirty && <span className="text-xs text-muted-foreground">有未保存的修改</span>}
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => downloadBomCsv(rows, `${board.name}-BOM.csv`)}>{t('Export CSV', '导出 CSV')}</Button>
+      <Button size="sm" variant="ghost" disabled={busy || !past.length} onClick={undo}>{t('Undo', '撤销')}</Button>
+      <Button size="sm" variant="ghost" disabled={busy || !future.length} onClick={redo}>{t('Redo', '重做')}</Button>
+      {dirty && <span className="text-xs text-muted-foreground">{t('Unsaved changes', '有未保存的修改')}</span>}
+      <ConfirmDialog
+        open={confirmEmptyOpen}
+        onOpenChange={setConfirmEmptyOpen}
+        title={t('Save Empty BOM?', '保存空 BOM 并生成新版本？')}
+        description={t(
+          'All existing BOM rows will be cleared in this new version. Previous versions remain accessible in History.',
+          '当前 BOM 行已清空，确认后将生成新的空白版本（可在历史版本中随时查看旧版）。'
+        )}
+        confirmLabel={t('Save Empty BOM', '确认保存空 BOM')}
+        onConfirm={() => {
+          setConfirmEmptyOpen(false)
+          void save(true)
+        }}
+      />
     </div>
     <p className="text-xs text-muted-foreground">双击单元格编辑，Tab 移到下一格。可以从 Excel 粘贴多行，右键行号可插入或删除行。CSV 导入、导出使用下方五列。</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

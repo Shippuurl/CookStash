@@ -112,8 +112,39 @@ class TestMcpBridge(unittest.TestCase):
         self.assertEqual(r_revoked.status_code, 401)
 
     def test_02_full_stack_tool_dispatch(self) -> None:
-        k = self.client.post("/studio/api/mcp/key", headers=self.auth_hdr, json={"label": "Cursor"}).json()
+        # First verify read_only scope blocks mutating tools (Parasuraman LOA safety)
+        k_ro = self.client.post(
+            "/studio/api/mcp/key", headers=self.auth_hdr, json={"label": "RO-Client", "scope": "read_only"}
+        ).json()
+        self.assertEqual(k_ro["scope"], "read_only")
+        ro_hdr = {"Authorization": f"Bearer {k_ro['apiKey']}", "X-CookStash-MCP-Client": "RO-Client"}
+        # Read-only tool succeeds
+        ro_ok = self._rpc("tools/call", {"name": "bom_health", "arguments": {}}, headers=ro_hdr)["result"]
+        self.assertFalse(ro_ok.get("isError"))
+        # Mutating tool blocked cleanly
+        ro_blocked = self._rpc(
+            "tools/call",
+            {"name": "bom_add_item", "arguments": {"lcsc_code": "C14663", "name": "Test"}},
+            headers=ro_hdr,
+        )["result"]
+        self.assertTrue(ro_blocked.get("isError"))
+        self.assertIn("read_only", ro_blocked["content"][0]["text"])
+
+        # Rotate to read_write scope for full write tests
+        k = self.client.post(
+            "/studio/api/mcp/key", headers=self.auth_hdr, json={"label": "Cursor", "scope": "read_write"}
+        ).json()
+        self.assertEqual(k["scope"], "read_write")
         key_hdr = {"Authorization": f"Bearer {k['apiKey']}", "X-CookStash-MCP-Client": "Cursor"}
+
+        # Verify annotations (readOnlyHint / destructiveHint) & Chinese descriptions
+        listed = self._rpc("tools/list", headers=key_hdr)["result"]["tools"]
+        del_tool = next(t for t in listed if t["name"] == "bom_delete_board")
+        self.assertTrue(del_tool["annotations"]["destructiveHint"])
+        self.assertFalse(del_tool["annotations"]["readOnlyHint"])
+        st_meta = self.client.get("/studio/api/mcp/status", headers=self.auth_hdr).json()
+        self.assertTrue(all(t.get("descriptionZh") for t in st_meta["tools"]))
+        self.assertGreaterEqual(len(st_meta.get("recentAuditLogs") or []), 2)
 
         def call_tool(name: str, arguments: dict | None = None) -> dict:
             resp = self._rpc("tools/call", {"name": name, "arguments": arguments or {}}, headers=key_hdr)

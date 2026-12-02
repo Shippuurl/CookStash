@@ -57,7 +57,7 @@ def resolve_member_row_by_token(conn: sqlite3.Connection, token: str):
         key_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         krow = conn.execute(
             """
-            SELECT k.id AS key_id, m.* FROM mcp_api_keys k
+            SELECT k.id AS key_id, k.scope AS key_scope, m.* FROM mcp_api_keys k
             JOIN members m ON m.id = k.member_id
             WHERE k.key_hash = ? AND k.revoked = 0
             """,
@@ -653,6 +653,7 @@ def init_db() -> None:
                 key_hash TEXT NOT NULL UNIQUE,
                 key_prefix TEXT NOT NULL,
                 label TEXT NOT NULL DEFAULT 'AI Bridge',
+                scope TEXT NOT NULL DEFAULT 'read_write',
                 revoked INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 last_used_at TEXT NOT NULL DEFAULT ''
@@ -674,8 +675,30 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_mcp_connections_member
                 ON mcp_connections(member_id, last_seen_at DESC);
+
+            CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+                id TEXT PRIMARY KEY,
+                member_id TEXT NOT NULL,
+                client_name TEXT NOT NULL,
+                transport TEXT NOT NULL DEFAULT 'http',
+                tool_name TEXT NOT NULL,
+                args_summary TEXT NOT NULL DEFAULT '',
+                is_error INTEGER NOT NULL DEFAULT 0,
+                result_summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_member
+                ON mcp_audit_logs(member_id, created_at DESC);
             """
         )
 
-        if version < 8:
-            conn.execute("PRAGMA user_version = 8")
+        mcp_key_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(mcp_api_keys)").fetchall()
+        }
+        if "scope" not in mcp_key_cols:
+            conn.execute(
+                "ALTER TABLE mcp_api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'read_write'"
+            )
+
+        if version < 9:
+            conn.execute("PRAGMA user_version = 9")

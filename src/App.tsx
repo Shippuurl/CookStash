@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Search } from 'lucide-react'
 import { AppSidebar, type ProfilePatchPayload } from '@/components/app-sidebar'
+import { CommandPalette } from '@/components/command-palette'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -46,6 +49,8 @@ import {
 } from '@/lib/api'
 import { LanguageToggle, useI18n } from '@/lib/i18n'
 import { copyText } from '@/lib/copy-text'
+import { ThemeToggle } from '@/lib/theme'
+import { Toaster, toast } from '@/lib/toast'
 import {
   buildAiBridgePrompt,
   clearCachedMcpKey,
@@ -90,9 +95,29 @@ const resourceNames = {
 } as const
 type Resource = keyof typeof resourceNames
 const sectionResources: Partial<Record<NavSection, Resource[]>> = {
-  overview: ['bom', 'batches', 'footprints', 'boards'], bom: ['members', 'bom'],
+  overview: ['bom', 'batches', 'footprints', 'boards', 'procurement'], bom: ['members', 'bom'],
   footprints: ['footprints'], boards: ['boards', 'bom', 'insights'], plaza: ['boards'],
   procurement: ['procurement'], market: ['procurement'],
+}
+
+const SECTION_GROUP_LABELS: Record<NavSection, { en: string; zh: string }> = {
+  overview: { en: 'Workbench', zh: '备料与制造' },
+  bom: { en: 'Workbench', zh: '备料与制造' },
+  boards: { en: 'Workbench', zh: '备料与制造' },
+  procurement: { en: 'Workbench', zh: '备料与制造' },
+  catalog: { en: 'Workbench', zh: '备料与制造' },
+  footprints: { en: 'Workbench', zh: '备料与制造' },
+  plaza: { en: 'Community', zh: '社区与协同' },
+  market: { en: 'Community', zh: '社区与协同' },
+  vault: { en: 'Community', zh: '社区与协同' },
+  friends: { en: 'Community', zh: '社区与协同' },
+  mcp: { en: 'AI & System', zh: 'AI 与系统' },
+  settings: { en: 'AI & System', zh: 'AI 与系统' },
+}
+
+function readSectionFromHash(): NavSection | null {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim()
+  return raw && raw in SECTION_TITLES ? (raw as NavSection) : null
 }
 
 export function App() {
@@ -117,13 +142,41 @@ export function App() {
 
   const [activeSection, setActiveSectionState] = useState<NavSection>(() => {
     if (hasInviteParam) return 'vault'
+    const fromHash = readSectionFromHash()
+    if (fromHash) return fromHash
     const saved = localStorage.getItem(SECTION_KEY)
     return saved && saved in SECTION_TITLES ? (saved as NavSection) : 'overview'
   })
+  const [bomInitialFilter, setBomInitialFilter] = useState<'all' | 'alert'>('all')
+  const [cmdOpen, setCmdOpen] = useState(false)
+
   const setActiveSection = useCallback((section: NavSection) => {
+    if (section !== 'bom') setBomInitialFilter('all')
     localStorage.setItem(SECTION_KEY, section)
+    if (window.location.hash !== `#${section}`) {
+      window.history.pushState(null, '', `#${section}`)
+    }
     setActiveSectionState(section)
   }, [])
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      const target = readSectionFromHash()
+      if (target) {
+        localStorage.setItem(SECTION_KEY, target)
+        setActiveSectionState(target)
+      }
+    }
+    window.addEventListener('hashchange', onHashOrPop)
+    window.addEventListener('popstate', onHashOrPop)
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', `#${activeSection}`)
+    }
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop)
+      window.removeEventListener('popstate', onHashOrPop)
+    }
+  }, [activeSection])
   const [catalogQuery, setCatalogQuery] = useState('')
   const [members, setMembers] = useState<StudioMember[]>([])
   const [bomItems, setBomItems] = useState<BomInventoryItem[]>([])
@@ -140,18 +193,32 @@ export function App() {
   const [mcpStatus, setMcpStatus] = useState<McpBridgeStatus | null>(null)
   const [mcpLoading, setMcpLoading] = useState(false)
   const [cachedMcpKey, setCachedMcpKeyState] = useState('')
+  const prevAuditIdRef = useRef<string>('')
 
   const refreshMcpStatus = useCallback(async (authToken: string) => {
     setMcpLoading(true)
     try {
       const status = await apiJson<McpBridgeStatus>('/studio/api/mcp/status', undefined, authToken)
+      const latestLog = status.recentAuditLogs?.[0]
+      if (latestLog && prevAuditIdRef.current && latestLog.id !== prevAuditIdRef.current) {
+        toast.info(
+          lang === 'en'
+            ? `AI (${latestLog.clientName}) ran ${latestLog.toolName}`
+            : `AI（${latestLog.clientName}）刚调用了 ${latestLog.toolName}`,
+          {
+            actionLabel: lang === 'en' ? 'Inspect' : '查看审计',
+            onAction: () => setActiveSection('mcp'),
+          }
+        )
+      }
+      if (latestLog) prevAuditIdRef.current = latestLog.id
       setMcpStatus(status)
     } catch {
       // keep previous state on transient network hiccup
     } finally {
       setMcpLoading(false)
     }
-  }, [])
+  }, [lang, setActiveSection])
 
   useEffect(() => {
     if (!token || !currentMember) return
@@ -173,14 +240,14 @@ export function App() {
     }
   }, [token, currentMember, refreshMcpStatus])
 
-  const handleRotateMcpKey = useCallback(async (): Promise<string> => {
+  const handleRotateMcpKey = useCallback(async (scope: 'read_only' | 'read_write' = 'read_only'): Promise<string> => {
     if (!token || !currentMember) return ''
     const res = await apiJson<{ ok: boolean; apiKey: string }>(
       '/studio/api/mcp/key',
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ label: 'AI Bridge' }),
+        body: JSON.stringify({ label: 'AI Bridge', scope }),
       },
       token
     )
@@ -350,7 +417,7 @@ export function App() {
   }
 
   async function handleUpdateProfile(payload: ProfilePatchPayload) {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     const updated = await apiJson<StudioMember>(
       '/studio/api/profile',
       {
@@ -402,7 +469,7 @@ export function App() {
       setGateway(prev => prev ? { ...prev, lastSync: result } : prev)
       await refreshStudioData(token, ['bom', 'insights'])
     } catch {
-      setSyncError('商城同步请求失败，可稍后重试。')
+      setSyncError(t('Catalog sync failed. Please try again later.', '商城同步请求失败，可稍后重试。'))
     } finally {
       setIsSyncing(false)
     }
@@ -432,12 +499,12 @@ export function App() {
   }
 
   const loadAdjustmentHistory = useCallback(async (id: string) => {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     return apiJson<StockAdjustmentRecord[]>(`/studio/api/bom/item/${encodeURIComponent(id)}/adjustments`, undefined, token)
   }, [token])
 
   async function handleAdjustStock(id: string, adjustmentId: string, change: StockAdjustment) {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     try {
       const updated = await apiJson<BomInventoryItem>(
         `/studio/api/bom/item/${encodeURIComponent(id)}/adjustments/${adjustmentId}`,
@@ -462,7 +529,7 @@ export function App() {
     orderNo?: string
   }> {
     if (!token) {
-      throw new Error('后端离线或未登录')
+      throw new Error(t('Backend offline or not signed in', '后端离线或未登录'))
     }
     const form = new FormData()
     form.append('file', file)
@@ -565,7 +632,7 @@ export function App() {
   }
 
   async function handleSaveBoardBom(boardId: string, baseVersionId: number | null, lines: BoardBomLine[], label: string) {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     try {
       const result = await apiJson<{ board: BoardDesignItem }>(`/studio/api/boards/${boardId}/bom`, {
         method: 'PUT',
@@ -612,7 +679,7 @@ export function App() {
     title: string
     skipInvalid?: boolean
   }): Promise<PublishDemandResult> {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     return apiJson<PublishDemandResult>(
       '/studio/api/market/demands',
       {
@@ -625,7 +692,7 @@ export function App() {
   }
 
   async function handleReceive(id: string, receipt: PurchaseReceipt) {
-    if (!token) throw new Error('请先登录')
+    if (!token) throw new Error(t('Please sign in first', '请先登录'))
     await apiJson(`/studio/api/procurement/${id}/receive`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(receipt),
     }, token)
@@ -688,6 +755,12 @@ export function App() {
         ? tr('common.member')
         : currentMember.role
 
+  const pendingProcurementCount = procurementItems.filter((p) => p.status === '待确认').length
+  const groupBreadcrumb = SECTION_GROUP_LABELS[activeSection]
+  const lastQuoteSyncAt = gateway?.lastSync?.syncedAt
+    ? gateway.lastSync.syncedAt.slice(0, 19).replace('T', ' ')
+    : ''
+
   return (
     <TooltipProvider>
       <SidebarProvider>
@@ -696,6 +769,7 @@ export function App() {
           onSelectSection={setActiveSection}
           currentMember={currentMember}
           mcpStatus={mcpStatus}
+          navBadges={{ procurement: pendingProcurementCount }}
           onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
           onUpdateProfile={handleUpdateProfile}
           onCreateMember={handleCreateMember}
@@ -703,33 +777,58 @@ export function App() {
         />
         <SidebarInset translate="no" className="notranslate">
           <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <SidebarTrigger className="-ml-1" />
-              <Separator orientation="vertical" className="mr-2 h-4" />
-              <span className="text-sm font-medium">{tr(`nav.${activeSection}`)}</span>
+              <Separator orientation="vertical" className="mr-1 h-4" />
+              <span className="hidden text-xs text-muted-foreground sm:inline">
+                {t(groupBreadcrumb.en, groupBreadcrumb.zh)}
+              </span>
+              <span className="hidden text-xs text-muted-foreground/60 sm:inline">/</span>
+              <span className="truncate text-sm font-medium">{tr(`nav.${activeSection}`)}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setCmdOpen(true)}
+                aria-label={t('Open command palette', '打开全局命令面板')}
+                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+              >
+                <Search className="size-3.5" />
+                <span className="hidden md:inline">{t('Search…', '搜料号 / 跳转…')}</span>
+                <kbd className="hidden rounded border bg-muted px-1 font-mono text-[10px] sm:inline">⌘K</kbd>
+              </Button>
+              <ThemeToggle />
               <LanguageToggle />
               {!backendOnline && (
                 <Badge variant="destructive">
                   {t('Offline', '服务离线')}
                 </Badge>
               )}
-              <Badge variant="secondary">
+              <Badge variant="secondary" className="hidden sm:inline-flex">
                 {currentMember.name} · {memberRoleLabel}
               </Badge>
             </div>
           </header>
 
           <main className="min-w-0 w-full flex-1 p-4 md:p-6">
-            {syncError && ['bom', 'overview', 'boards'].includes(activeSection) && <p role="alert">{syncError}</p>}
-            {(sectionResources[activeSection] ?? []).map(key =>
-              resourceState[key] && <div key={key} role="status" className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-                {t(resourceNames[key].en, resourceNames[key].zh)}{' '}
-                {resourceState[key] === 'loading' ? t('loading…', '加载中…') : t('failed to load', '加载失败')}
-                {resourceState[key] === 'error' && <Button size="xs" variant="outline" onClick={() => void refreshStudioData(token, [key])}>{t('Retry', '重试')}</Button>}
-              </div>
+            {syncError && ['bom', 'overview', 'boards'].includes(activeSection) && (
+              <p role="alert" className="mb-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                {syncError}
+              </p>
             )}
+            {(sectionResources[activeSection] ?? []).map(key =>
+              resourceState[key] === 'error' && (
+                <div key={key} role="status" className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+                  {t(resourceNames[key].en, resourceNames[key].zh)} {t('failed to load', '加载失败')}
+                  <Button size="xs" variant="outline" onClick={() => void refreshStudioData(token, [key])}>
+                    {t('Retry', '重试')}
+                  </Button>
+                </div>
+              )
+            )}
+            <ErrorBoundary key={activeSection} onBackOverview={() => setActiveSection('overview')}>
             {activeSection === 'overview' && (
               <OverviewView
                 currentMember={currentMember}
@@ -738,8 +837,14 @@ export function App() {
                 uploadBatches={uploadBatches}
                 footprints={footprints}
                 boards={boards}
+                pendingProcurementCount={pendingProcurementCount}
+                lastQuoteSyncAt={lastQuoteSyncAt}
                 mcpStatus={mcpStatus}
                 onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
+                onOpenLowStock={() => {
+                  setBomInitialFilter('alert')
+                  setActiveSection('bom')
+                }}
                 onNavigate={setActiveSection}
                 onSyncJlc={() => void handleSyncJlc()}
                 isSyncing={isSyncing || !!gateway?.syncing}
@@ -751,6 +856,8 @@ export function App() {
                 members={members}
                 currentMember={currentMember}
                 items={bomItems}
+                loading={resourceState.bom === 'loading'}
+                initialStatusFilter={bomInitialFilter}
                 onAddBomItem={(item) => void handleAddBomItem(item)}
                 onUploadCsvFile={handleUploadBomCsv}
                 onSearchCatalog={query => { setCatalogQuery(query); setActiveSection('catalog') }}
@@ -804,6 +911,8 @@ export function App() {
             {activeSection === 'procurement' && (
               <ProcurementView
                 items={procurementItems}
+                boards={boards}
+                bomItems={bomItems}
                 onReceive={handleReceive}
                 onUpdateItem={handleUpdateProcurement}
                 onDeleteItem={handleDeleteProcurement}
@@ -868,9 +977,24 @@ export function App() {
                 }
               />
             )}
+            </ErrorBoundary>
           </main>
         </SidebarInset>
       </SidebarProvider>
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        bomItems={bomItems}
+        boards={boards}
+        onNavigate={setActiveSection}
+        onSearchCatalog={(q) => {
+          setCatalogQuery(q)
+          setActiveSection('catalog')
+        }}
+        onSyncJlc={() => void handleSyncJlc()}
+        onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
+      />
+      <Toaster />
     </TooltipProvider>
   )
 }

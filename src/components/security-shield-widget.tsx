@@ -250,6 +250,8 @@ export function SecurityShieldWidget({
             type="button"
             size="icon-xs"
             variant="ghost"
+            aria-label={t('Refresh verification challenge', '刷新验证码')}
+            title={t('Refresh', '刷新')}
             onClick={() => void loadChallenge()}
           >
             <RefreshCw

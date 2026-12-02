@@ -1445,6 +1445,8 @@ export function MarketView({
                                   type="button"
                                   size="icon-xs"
                                   variant="ghost"
+                                  aria-label={t('Remove item row', '删除此行')}
+                                  title={t('Remove row', '删除此行')}
                                   onClick={() =>
                                     setDraftRows((prev) => prev.filter((r) => r.id !== row.id))
                                   }

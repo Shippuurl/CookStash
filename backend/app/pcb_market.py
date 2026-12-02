@@ -20,6 +20,8 @@ Architectural invariants:
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -29,6 +31,8 @@ from datetime import datetime
 from typing import Literal
 
 import httpx
+import openpyxl
+import xlrd
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
@@ -460,6 +464,246 @@ async def upload_pcb_cover_image(
     return {
         "imageId": image_id,
         "imageUrl": f"/studio/api/media/{image_id}",
+    }
+
+
+def _decode_bom_text(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_pcb_bom_table(filename: str, raw: bytes) -> list[list[str]]:
+    lower = (filename or "").lower()
+    if lower.endswith(".xls"):
+        try:
+            wb = xlrd.open_workbook(file_contents=raw)
+            sh = wb.sheet_by_index(0)
+            return [
+                [str(sh.cell_value(r, c)).strip() for c in range(sh.ncols)]
+                for r in range(sh.nrows)
+            ]
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"无法解析 .xls 文件：{exc}") from exc
+    if lower.endswith(".xlsx"):
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+            sh = wb.active
+            return [
+                ["" if v is None else str(v).strip() for v in row]
+                for row in sh.iter_rows(values_only=True)
+            ]
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"无法解析 .xlsx 文件：{exc}") from exc
+
+    text = _decode_bom_text(raw)
+    sample = "\n".join(text.splitlines()[:10])
+    delimiter = ","
+    if "\t" in sample and sample.count("\t") >= sample.count(","):
+        delimiter = "\t"
+    elif ";" in sample and sample.count(";") > sample.count(","):
+        delimiter = ";"
+    return [[c.strip() for c in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+
+
+def _parse_pcb_bom_rows(rows: list[list[str]]) -> list[dict]:
+    col_aliases: dict[str, list[str]] = {
+        "lcscCode": [
+            "嘉立创编号",
+            "立创编号",
+            "立创料号",
+            "商品编号",
+            "供应商编号",
+            "供应商料号",
+            "c编号",
+            "lcsc part",
+            "lcsc",
+            "supplier part",
+            "lcsccode",
+            "jlcpcb part",
+        ],
+        "partName": [
+            "器件名称",
+            "元件名称",
+            "商品名称",
+            "器件",
+            "名称",
+            "厂家型号",
+            "目录料号",
+            "型号",
+            "规格型号",
+            "mpn",
+            "manufacturer part",
+            "comment",
+            "value",
+            "part name",
+            "partname",
+            "name",
+            "description",
+        ],
+        "specFootprint": [
+            "封装",
+            "规格封装",
+            "封装规格",
+            "footprint",
+            "package",
+            "specfootprint",
+            "spec",
+        ],
+        "qtyPerBoard": [
+            "单板用量",
+            "单套用量",
+            "1套用量",
+            "用量",
+            "数量",
+            "quantity",
+            "qty",
+            "qtyperboard",
+            "count",
+        ],
+        "designators": [
+            "位号",
+            "designator",
+            "designators",
+            "reference",
+            "refdes",
+            "ref",
+        ],
+        "remark": [
+            "备注",
+            "说明",
+            "remark",
+            "note",
+            "notes",
+        ],
+    }
+
+    def match_columns(header_row: list[str]) -> dict[str, int]:
+        norm = [c.strip().lower() for c in header_row]
+        found: dict[str, int] = {}
+        for field, aliases in col_aliases.items():
+            idx = -1
+            for alias in aliases:
+                if alias in norm:
+                    idx = norm.index(alias)
+                    break
+            if idx == -1:
+                for i, cell in enumerate(norm):
+                    if cell and any(alias in cell for alias in aliases):
+                        if i not in found.values():
+                            idx = i
+                            break
+            if idx >= 0:
+                found[field] = idx
+        return found
+
+    header_idx = -1
+    col_map: dict[str, int] = {}
+    for idx, row in enumerate(rows[:25]):
+        if not any(c.strip() for c in row):
+            continue
+        candidate = match_columns(row)
+        has_id = "lcscCode" in candidate or "partName" in candidate
+        if has_id and len(candidate) >= 2:
+            header_idx = idx
+            col_map = candidate
+            break
+
+    if header_idx < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="未识别到有效 BOM 表头（需至少包含「立创编号 / 器件名称」与「数量 / 封装 / 位号」等列）",
+        )
+
+    parsed: list[dict] = []
+    for row in rows[header_idx + 1 :]:
+        if not row or not any(c.strip() for c in row):
+            continue
+
+        def cell(field: str) -> str:
+            i = col_map.get(field)
+            if i is None or i >= len(row):
+                return ""
+            return row[i].strip()
+
+        raw_code = cell("lcscCode").upper()
+        m_code = re.search(r"\bC\d{4,10}\b", raw_code)
+        lcsc_code = m_code.group(0) if m_code else raw_code
+        part_name = cell("partName")
+        spec_fp = cell("specFootprint")
+        designators = cell("designators")
+        remark = cell("remark")
+
+        if not lcsc_code and not part_name:
+            continue
+        # Skip footer summary rows like "合计 / Total"
+        joined_first = (row[0] if row else "").strip().lower()
+        if joined_first in ("合计", "总计", "total", "summary") and not lcsc_code:
+            continue
+
+        qty_raw = cell("qtyPerBoard")
+        m_qty = re.search(r"(\d+(?:\.\d+)?)", qty_raw)
+        if m_qty:
+            qty = max(1, int(round(float(m_qty.group(1)))))
+        elif designators:
+            qty = max(1, len([d for d in re.split(r"[,;\s]+", designators) if d]))
+        else:
+            qty = 1
+
+        parsed.append(
+            {
+                "lcscCode": lcsc_code[:40],
+                "partName": (part_name or lcsc_code)[:160],
+                "specFootprint": (spec_fp or "-")[:80],
+                "qtyPerBoard": qty,
+                "designators": designators[:400],
+                "remark": remark[:200],
+            }
+        )
+        if len(parsed) >= 500:
+            break
+
+    if not parsed:
+        raise HTTPException(status_code=400, detail="文件中未解析到任何有效元件行")
+    return parsed
+
+
+@router.post("/studio/api/pcb-market/parse-bom")
+async def parse_pcb_bom_upload(
+    file: UploadFile = File(...),
+    member: dict = Depends(_require_member),
+) -> dict:
+    require_community_profile()
+    _ = member
+    filename = file.filename or "bom.csv"
+    raw = await read_limited_upload(file)
+    table_rows = _read_pcb_bom_table(filename, raw)
+    raw_items = _parse_pcb_bom_rows(table_rows)
+    with get_conn() as conn:
+        normalized = _normalize_bom_and_match_catalog(conn, raw_items)
+    matched_count = sum(1 for item in normalized if item["catalogMatched"])
+    return {
+        "ok": True,
+        "filename": filename,
+        "totalLines": len(normalized),
+        "catalogMatchedCount": matched_count,
+        "items": [
+            {
+                "lcscCode": item["lcscCode"],
+                "partName": item["partName"],
+                "specFootprint": item["specFootprint"],
+                "qtyPerBoard": item["qtyPerBoard"],
+                "designators": item["designators"],
+                "remark": item["remark"],
+                "catalogMatched": bool(item["catalogMatched"]),
+            }
+            for item in normalized
+        ],
     }
 
 

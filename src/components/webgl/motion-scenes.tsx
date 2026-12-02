@@ -555,6 +555,12 @@ export function CookStashMotionCanvas({ scene: kind, className = '' }: CookStash
     host.addEventListener('pointerleave', onLeave)
 
     let visible = true
+    let pageHidden = document.hidden
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const onVisChange = () => {
+      pageHidden = document.hidden
+    }
+    document.addEventListener('visibilitychange', onVisChange)
     const io = new IntersectionObserver(
       (entries) => {
         visible = entries[0]?.isIntersecting ?? true
@@ -566,9 +572,15 @@ export function CookStashMotionCanvas({ scene: kind, className = '' }: CookStash
     let raf = 0
     const clock = new THREE.Clock()
     let elapsed = 0
+    // Always draw initial crisp frame (also serves as static frame under prefers-reduced-motion)
+    uniforms.uTime.value = 1.2
+    updateScene(1.2, 0.016)
+    renderer.render(scene, camera)
+
     const animate = () => {
+      if (reducedMotion) return
       raf = window.requestAnimationFrame(animate)
-      if (!visible) return
+      if (!visible || pageHidden) return
       const dt = Math.min(clock.getDelta(), 0.05)
       elapsed += dt
       uniforms.uTime.value = elapsed
@@ -581,6 +593,7 @@ export function CookStashMotionCanvas({ scene: kind, className = '' }: CookStash
 
     return () => {
       window.cancelAnimationFrame(raf)
+      document.removeEventListener('visibilitychange', onVisChange)
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', onLeave)
       ro.disconnect()

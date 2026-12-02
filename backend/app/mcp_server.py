@@ -17,7 +17,7 @@ import json
 import secrets
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -545,6 +545,51 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+_MCP_TOOL_DESC_ZH: dict[str, str] = {
+    "bom_health": "检查后端运行状态、库存/封装/板卡/配方统计及注册与安全策略。",
+    "bom_list_inventory": "按 C 编号、型号、名称或封装检索个人 BOM 库存，支持筛选低库存与零库存项。",
+    "bom_add_item": "手动录入新元器件到个人料库，支持设置封装、数量、安全库存与仓位。",
+    "bom_adjust_stock": "按盘点、遗失或损坏调整个人库存数量，并自动写入审计记录。",
+    "bom_search_catalog": "搜索本地 48 万+ 立创/JLCPCB 元件目录（支持 C 编号、MPN、封装与参数）。",
+    "bom_get_price_history": "查询指定立创编号的历史单价与市场库存浮动曲线。",
+    "bom_sync_jlc": "实时刷新指定或待同步料号的立创/JLCPCB 市场库存与阶梯报价。",
+    "bom_list_boards": "列出全部板卡档案、版本号、出板次数、单板成本与可打样推荐排序。",
+    "bom_create_board": "新建板卡档案，记录版本号、所属项目、主控芯片、层数与板框尺寸。",
+    "bom_save_board_bom": "直接以结构化 JSON 写入或更新板卡 BOM 清单，自动生成版本快照。",
+    "bom_check_build": "按计划套数核算指定板卡的齐套率、库存余量与精确缺料明细。",
+    "bom_plan_multi_boards": "多板卡联合算料，汇总共用元器件总需求与合并缺料清单。",
+    "bom_record_build": "记录板卡出板打样，并按单板 BOM 用量自动扣减个人库存。",
+    "bom_delete_board": "永久删除本人名下的指定板卡档案。",
+    "bom_export_shortage": "将单板或多板组合的缺料清单一键导出到「待确认采购」。",
+    "bom_list_procurement": "查询待确认采购列表，支持按待确认 / 已确认采购 / 已到货筛选。",
+    "bom_update_procurement": "修改采购条目的拟采购数量、状态或备注信息。",
+    "bom_receive_procurement": "登记已确认采购条目的部分或全部到货，并自动累加进入个人库存。",
+    "market_list_demands": "查看本地料场求料单（包括可匹配你余料的推荐单与本人发布单）。",
+    "market_publish_shortage": "将指定板卡的缺料清单一键发布到料场，让持有余料的伙伴报价。",
+    "federation_list_peers": "列出当前节点已接入的外部 CookStash 共享料场节点。",
+    "federation_browse_feed": "实时聚合浏览所有已接入共享料场节点的公开需求与 PCB 配方。",
+    "plaza_list_pcbs": "浏览或检索 PCB 广场的开源原创与整理类 PCB 配方卡片。",
+    "plaza_get_pcb": "查看指定 PCB 广场配方的完整图文说明、协议外链与 BOM 快照。",
+    "plaza_preview_shortage": "将 PCB 广场任意配方与你当前个人库存对比，一键算出已有与缺料清单。",
+    "footprints_list": "检索标准封装库，查看引脚数、尺寸、间距、EDA 库及 3D 模型状态。",
+    "admin_manage_invites": "仅管理员：查看、生成（可设限次/永久）、立即注销或删除注册邀请码。",
+    "backup_export_summary": "导出本人料库、板卡与封装的 JSON 备份摘要或完整快照。",
+}
+
+_MCP_DESTRUCTIVE_TOOLS = {
+    "bom_delete_board",
+    "bom_record_build",
+    "bom_adjust_stock",
+    "market_publish_shortage",
+    "admin_manage_invites",
+}
+
+for _tool in MCP_TOOLS:
+    _tool["descriptionZh"] = _MCP_TOOL_DESC_ZH.get(_tool["name"], _tool["description"])
+    _tool["destructive"] = _tool["name"] in _MCP_DESTRUCTIVE_TOOLS
+
+_MCP_TOOL_MAP: dict[str, dict[str, Any]] = {t["name"]: t for t in MCP_TOOLS}
+
 
 def _now_ts() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -560,15 +605,67 @@ def _require_member_mcp(authorization: str | None = Header(default=None)) -> tup
         row = resolve_member_row_by_token(conn, token)
     if not row:
         raise HTTPException(status_code=401, detail="凭证无效或已失效")
+    keys = row.keys()
+    key_scope = str(row["key_scope"]) if "key_scope" in keys and row["key_scope"] else "read_write"
     return (
         {
             "id": row["id"],
             "username": row["username"] or row["name"],
             "name": row["name"],
             "isAdmin": bool(row["is_admin"]),
+            "mcpScope": key_scope,
         },
         authorization,
     )
+
+
+def _record_mcp_audit(
+    member_id: str,
+    client_name: str,
+    transport: str,
+    tool_name: str,
+    tool_args: dict[str, Any],
+    is_error: bool,
+    result_summary: str,
+) -> None:
+    try:
+        args_str = json.dumps(tool_args, ensure_ascii=False)
+    except Exception:
+        args_str = "{}"
+    if len(args_str) > 220:
+        args_str = args_str[:217] + "..."
+    clean_res = (result_summary or "").strip().replace("\n", " ")[:220]
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO mcp_audit_logs (
+                id, member_id, client_name, transport, tool_name,
+                args_summary, is_error, result_summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"mcpa-{uuid.uuid4().hex[:12]}",
+                member_id,
+                (client_name or "AI MCP Client")[:64],
+                "stdio" if (transport or "").lower() == "stdio" else "http",
+                tool_name[:64],
+                args_str,
+                1 if is_error else 0,
+                clean_res,
+                _now_ts(),
+            ),
+        )
+        conn.execute(
+            """
+            DELETE FROM mcp_audit_logs
+            WHERE member_id = ? AND id NOT IN (
+                SELECT id FROM mcp_audit_logs WHERE member_id = ?
+                ORDER BY created_at DESC LIMIT 60
+            )
+            """,
+            (member_id, member_id),
+        )
+        conn.commit()
 
 
 def _record_mcp_connection(
@@ -673,6 +770,7 @@ def _infer_client_name(
 
 class CreateMcpKeyIn(BaseModel):
     label: str = Field(default="AI Bridge", max_length=60)
+    scope: Literal["read_only", "read_write"] = "read_only"
 
 
 @router.get("/studio/api/mcp/status")
@@ -681,7 +779,7 @@ def get_mcp_status(auth: tuple[dict, str] = Depends(_require_member_mcp)) -> dic
     with get_conn() as conn:
         key_row = conn.execute(
             """
-            SELECT id, key_prefix, label, created_at, last_used_at
+            SELECT id, key_prefix, label, scope, created_at, last_used_at
             FROM mcp_api_keys
             WHERE member_id = ? AND revoked = 0
             ORDER BY created_at DESC LIMIT 1
@@ -694,7 +792,17 @@ def get_mcp_status(auth: tuple[dict, str] = Depends(_require_member_mcp)) -> dic
                    call_count, connected_at, last_seen_at
             FROM mcp_connections
             WHERE member_id = ?
-            ORDER BY last_seen_at DESC LIMIT 12
+            ORDER BY last_seen_at DESC, call_count DESC, rowid DESC LIMIT 12
+            """,
+            (member["id"],),
+        ).fetchall()
+        audit_rows = conn.execute(
+            """
+            SELECT id, client_name, transport, tool_name, args_summary,
+                   is_error, result_summary, created_at
+            FROM mcp_audit_logs
+            WHERE member_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 30
             """,
             (member["id"],),
         ).fetchall()
@@ -712,6 +820,19 @@ def get_mcp_status(auth: tuple[dict, str] = Depends(_require_member_mcp)) -> dic
         }
         for r in conn_rows
     ]
+    recent_audit_logs = [
+        {
+            "id": r["id"],
+            "clientName": r["client_name"],
+            "transport": r["transport"],
+            "toolName": r["tool_name"],
+            "argsSummary": r["args_summary"],
+            "isError": bool(r["is_error"]),
+            "resultSummary": r["result_summary"],
+            "createdAt": r["created_at"],
+        }
+        for r in audit_rows
+    ]
     total_calls = sum(c["callCount"] for c in active_clients)
     last_seen = active_clients[0]["lastSeenAt"] if active_clients else ""
 
@@ -726,9 +847,11 @@ def get_mcp_status(auth: tuple[dict, str] = Depends(_require_member_mcp)) -> dic
         "tools": MCP_TOOLS,
         "hasApiKey": key_row is not None,
         "apiKeyPrefix": key_row["key_prefix"] if key_row else "",
+        "apiKeyScope": (key_row["scope"] or "read_write") if key_row else "read_only",
         "apiKeyCreatedAt": key_row["created_at"] if key_row else "",
         "apiKeyLastUsedAt": key_row["last_used_at"] if key_row else "",
         "activeClients": active_clients,
+        "recentAuditLogs": recent_audit_logs,
         "totalCalls": total_calls,
         "lastSeenAt": last_seen,
     }
@@ -741,6 +864,7 @@ def create_or_rotate_mcp_key(
 ) -> dict:
     member, _ = auth
     label = (payload.label.strip() if payload and payload.label else "AI Bridge") or "AI Bridge"
+    scope = payload.scope if payload else "read_only"
     raw_key = f"csk_{secrets.token_urlsafe(30)}"
     key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
     key_prefix = f"{raw_key[:10]}…{raw_key[-4:]}"
@@ -755,10 +879,10 @@ def create_or_rotate_mcp_key(
         conn.execute(
             """
             INSERT INTO mcp_api_keys (
-                id, member_id, key_hash, key_prefix, label, revoked, created_at, last_used_at
-            ) VALUES (?, ?, ?, ?, ?, 0, ?, '')
+                id, member_id, key_hash, key_prefix, label, scope, revoked, created_at, last_used_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
             """,
-            (f"mcpk-{uuid.uuid4().hex[:12]}", member["id"], key_hash, key_prefix, label, now),
+            (f"mcpk-{uuid.uuid4().hex[:12]}", member["id"], key_hash, key_prefix, label, scope, now),
         )
         conn.commit()
 
@@ -766,6 +890,7 @@ def create_or_rotate_mcp_key(
         "ok": True,
         "apiKey": raw_key,
         "apiKeyPrefix": key_prefix,
+        "scope": scope,
         "createdAt": now,
     }
 
@@ -1246,6 +1371,10 @@ async def _handle_mcp_rpc(
                         "name": t["name"],
                         "description": t["description"],
                         "inputSchema": t["inputSchema"],
+                        "annotations": {
+                            "readOnlyHint": bool(t.get("readOnly", False)),
+                            "destructiveHint": bool(t.get("destructive", False)),
+                        },
                     }
                     for t in MCP_TOOLS
                 ]
@@ -1253,6 +1382,7 @@ async def _handle_mcp_rpc(
         elif method == "tools/call":
             tool_name = str(params.get("name") or "")
             tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            tool_meta = _MCP_TOOL_MAP.get(tool_name)
             if not is_ui_probe:
                 _record_mcp_connection(
                     member["id"],
@@ -1262,12 +1392,36 @@ async def _handle_mcp_rpc(
                     tool_name=tool_name,
                     increment_calls=True,
                 )
+            if (
+                member.get("mcpScope") == "read_only"
+                and tool_meta is not None
+                and not bool(tool_meta.get("readOnly", False))
+            ):
+                err_msg = (
+                    f"当前 MCP 密钥为只读权限（read_only），已拦截写操作 {tool_name}。"
+                    "请在 CookStash「MCP 助手」切换为「读写协作」密钥后再试。"
+                )
+                if not is_ui_probe:
+                    _record_mcp_audit(member["id"], client_name, transport, tool_name, tool_args, True, err_msg)
+                return JSONResponse(
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "isError": True,
+                            "content": [{"type": "text", "text": err_msg}],
+                        },
+                    }
+                )
             out = await _dispatch_tool(request.app, auth_header, tool_name, tool_args)
+            serialized = json.dumps(out, ensure_ascii=False, indent=2)
+            if not is_ui_probe:
+                _record_mcp_audit(member["id"], client_name, transport, tool_name, tool_args, False, serialized)
             result = {
                 "content": [
                     {
                         "type": "text",
-                        "text": json.dumps(out, ensure_ascii=False, indent=2),
+                        "text": serialized,
                     }
                 ]
             }

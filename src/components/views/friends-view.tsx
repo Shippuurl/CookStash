@@ -863,6 +863,8 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
                         type="button"
                         size="icon-xs"
                         variant="ghost"
+                        aria-label={t('Remove link', '移除链接')}
+                        title={t('Remove', '移除')}
                         onClick={() => setPubLinks((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         <Trash2 className="size-3.5" />
