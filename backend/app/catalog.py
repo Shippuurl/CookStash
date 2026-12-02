@@ -224,6 +224,16 @@ def raster_type(data):
     return None
 
 
+IMAGE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://www.lcsc.com/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+
+
 async def image_file(code, index):
     code = normalize_code(code)
     urls, _ = saved_images(code)
@@ -233,7 +243,9 @@ async def image_file(code, index):
     path = MEDIA / (hashlib.sha256(url.encode()).hexdigest() + ".img")
     if not path.is_file():
         try:
-            async with httpx.AsyncClient(timeout=12) as client:
+            async with httpx.AsyncClient(
+                timeout=12, headers=IMAGE_HEADERS, follow_redirects=True
+            ) as client:
                 async with client.stream("GET", url) as response:
                     response.raise_for_status()
                     body = bytearray()
