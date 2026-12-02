@@ -13,7 +13,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.db import get_conn
+from app.db import get_conn, resolve_member_row_by_token
 
 router = APIRouter(prefix="/studio/api", tags=["vault-and-backup"])
 
@@ -25,14 +25,7 @@ def _require_member(authorization: str | None = Header(default=None)) -> dict:
     if not token:
         raise HTTPException(status_code=401, detail="无效登录凭证")
     with get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT m.* FROM sessions s
-            JOIN members m ON m.id = s.member_id
-            WHERE s.token = ?
-            """,
-            (token,),
-        ).fetchone()
+        row = resolve_member_row_by_token(conn, token)
     if not row:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     keys = row.keys()

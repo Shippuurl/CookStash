@@ -16,6 +16,7 @@
     "market": "Market",
     "vault": "Shared Stashes",
     "friends": "Friends",
+    "mcp": "MCP Bridge",
     "settings": "Settings"
   },
   "common": {

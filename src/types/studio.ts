@@ -9,6 +9,7 @@ export type NavSection =
   | 'market'
   | 'vault'
   | 'friends'
+  | 'mcp'
   | 'settings'
 
 export interface SocialLinkItem {

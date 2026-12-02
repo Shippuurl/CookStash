@@ -12,14 +12,14 @@
     ·
     <a href="https://discord.gg/9sFZJmADVv">Discord</a>
     ·
-    <a href="https://tool.kervein.club/">Buy Me a Coffee</a>
+    <a href="#community--support">Sponsor</a>
   </p>
   <p>
     <a href="https://github.com/Shippuurl/CookStash/stargazers"><img src="https://img.shields.io/github/stars/Shippuurl/CookStash?style=flat&logo=github" alt="GitHub Stars" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/Shippuurl/CookStash?style=flat&logo=gnu" alt="License: AGPL-3.0" /></a>
     <a href="https://github.com/Shippuurl/CookStash/commits/main"><img src="https://img.shields.io/github/last-commit/Shippuurl/CookStash?style=flat&logo=git" alt="Last Commit" /></a>
     <a href="https://discord.gg/9sFZJmADVv"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat&logo=discord&logoColor=white" alt="Discord" /></a>
-    <a href="https://tool.kervein.club/"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD04?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
+    <a href="#community--support"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD04?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
   </p>
   <p>
     <a href="../README.md">简体中文</a> · <b>English</b>
@@ -38,20 +38,20 @@ Prototyping hardware rarely slows down at schematic capture — it slows down hu
 
 - **Single-container self-hosting**: React + Vite + FastAPI + SQLite (WAL) packed into one image — no external database required.
 - **Federated Shared Markets**: Connect your CookStash instance with friends' servers via `/.well-known/cookstash-node.json` to browse peer markets and public PCB recipes from one UI.
+- **Built-in AI MCP Bridge (28 HTTP / 30 stdio tools)**: Built-in Streamable HTTP MCP (`/studio/api/mcp`) plus stdio bridge, personal `csk_` keys, and one-click AI prompt copy. Click the 3D sidebar mascot before bridging to auto-copy your AI setup prompt; once bridged, click it for PCB hardware memes.
 - **Controlled Invite Codes**: Supports `invite_only` registration with admin-issued invite codes featuring configurable **max uses** (`1–1000` or `0` for unlimited), **expiration days** (`0` for never), and one-click **Revoke Now**.
 - **Six-Layer Anti-Abuse Shield**: Built-in HMAC-SHA256 replay protection, honeypot & timing traps, ALTCHA v1 invisible SHA-256 PoW, server-rendered PCB Click verification, 200+ disposable email domain blocklist, optional GeoLite2 policy hooks, plus production Nginx / Caddy + Fail2Ban templates.
-- **Native MCP Server**: Includes a zero-dependency stdio MCP server (`backend/mcp_stdio.py`) exposing 14 BOM, board, and procurement tools to MCP-compatible AI clients.
 
 ## Features
 
 | Module | What it does |
 | --- | --- |
 | **Inventory & BOM** | Import LCSC / CSV / Excel BOMs, edit inline in a spreadsheet grid, track price curves, safety stock, and audit logs |
-| **Boards & Kit Readiness** | Manage multi-version board BOMs, calculate buildable kits, export shortages, and deduct stock on build |
+| **Boards & Kit Readiness** | Manage multi-version board BOMs, plan single/multi-board builds, export shortages, and deduct stock on build |
 | **Stash Market & Federation** | Dispatch shortages to the market with one click and connect external CookStash nodes to browse peer markets |
-| **PCB Plaza** | Publish original or curated PCB recipes with immutable BOM snapshots and one-click shortage-to-market conversion |
+| **PCB Plaza** | Publish original or curated PCB recipes with immutable BOM snapshots and compare recipes against your stash |
+| **MCP AI Bridge** | 28 built-in HTTP MCP tools (30 via stdio) covering inventory, boards, procurement, market, PCB Plaza & invites |
 | **Private Vault & Friends** | Strict two-layer profile isolation (public vs. trade card); approved bilateral friends can share surplus stock |
-| **Backup & Restore** | Export or restore your personal inventory, boards, and footprints as JSON (merge or replace mode) |
 
 ## Quick Start
 
@@ -80,6 +80,42 @@ Ready-to-use edge hardening templates are included under [`deploy/`](../deploy):
 
 See [`.env.example`](../.env.example) for all available environment variables.
 
+### MCP Integration (Connect Your AI)
+
+Connect any MCP-compatible AI client (Claude Code, Cursor, Antigravity, Windsurf, Cline) via the **MCP Card** on Overview, the **MCP Bridge** page, or simply by clicking the 3D sidebar mascot.
+
+**Option 1: Streamable HTTP MCP (Recommended, 28 tools)**
+
+```json
+{
+  "mcpServers": {
+    "cookstash": {
+      "url": "https://your-cookstash-domain/studio/api/mcp",
+      "headers": {
+        "Authorization": "Bearer csk_your_personal_mcp_key"
+      }
+    }
+  }
+}
+```
+
+**Option 2: Local stdio MCP (30 tools, including local `.xls/.xlsx/.csv` upload helpers)**
+
+```json
+{
+  "mcpServers": {
+    "cookstash": {
+      "command": "python3",
+      "args": ["/path/to/CookStash/backend/mcp_stdio.py"],
+      "env": {
+        "STUDIO_API_URL": "http://127.0.0.1:8160",
+        "STUDIO_API_TOKEN": "csk_your_personal_mcp_key"
+      }
+    }
+  }
+}
+```
+
 ### Local Development
 
 ```bash
@@ -99,43 +135,32 @@ Run the backend security & workflow test suite:
 python -m unittest discover -s backend/tests -v
 ```
 
-### MCP Integration (Optional)
-
-Configure [`backend/mcp_stdio.py`](../backend/mcp_stdio.py) in any MCP-compatible client:
-
-```json
-{
-  "mcpServers": {
-    "cookstash": {
-      "command": "python3",
-      "args": ["/path/to/CookStash/backend/mcp_stdio.py"],
-      "env": {
-        "STUDIO_API_URL": "http://127.0.0.1:8160",
-        "STUDIO_USERNAME": "your_username",
-        "STUDIO_PASSWORD": "your_password"
-      }
-    }
-  }
-}
-```
-
 ## Tech Stack
 
 - **Frontend**: React 19 · TypeScript · Vite · Tailwind CSS v4 · shadcn/ui · Three.js · i18next (EN / 中文)
-- **Backend**: FastAPI · SQLite (WAL) · Pillow 13 (7-step image sanitizer & procedural Click CAPTCHA) · `maxminddb`
+- **Backend**: FastAPI · SQLite (WAL) · Built-in MCP JSON-RPC 2.0 · Pillow 13 · `maxminddb`
 - **Deployment**: Multi-stage Docker · Nginx / Caddy · Fail2Ban
 
 ## Community & Support
 
 - Questions, ideas, or sharing your self-hosted node: join the [Discord community](https://discord.gg/9sFZJmADVv) or open a [GitHub Issue](https://github.com/Shippuurl/CookStash/issues)
 - Author's blog & hardware notes: [blog.kervein.club](https://blog.kervein.club/)
-- If CookStash saved you time at the soldering bench, consider starring the repo or buying me a coffee via [tool.kervein.club](https://tool.kervein.club/):
+- If CookStash saved you time at the soldering bench, consider starring the repo or buying me a coffee via Afdian / WeChat:
 
-<p align="left">
-  <a href="https://tool.kervein.club/">
-    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-tool.kervein.club-FFDD04?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee at tool.kervein.club" />
-  </a>
-</p>
+<table>
+  <tr>
+    <td align="center">
+      <img src="./images/sponsor-afdian.jpg" alt="Sponsor on Afdian" height="280" />
+      <br />
+      <sub>Afdian</sub>
+    </td>
+    <td align="center">
+      <img src="./images/sponsor-wechat.jpg" alt="Sponsor on WeChat" height="280" />
+      <br />
+      <sub>WeChat Pay</sub>
+    </td>
+  </tr>
+</table>
 
 ## License
 

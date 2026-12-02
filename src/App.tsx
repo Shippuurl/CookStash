@@ -45,9 +45,19 @@ import {
   setStoredToken,
 } from '@/lib/api'
 import { LanguageToggle, useI18n } from '@/lib/i18n'
+import { copyText } from '@/lib/copy-text'
+import {
+  buildAiBridgePrompt,
+  clearCachedMcpKey,
+  getCachedMcpKey,
+  getMcpEndpointUrl,
+  setCachedMcpKey,
+  type McpBridgeStatus,
+} from '@/lib/mcp'
 import { CatalogView } from '@/components/views/catalog-view'
 import { FriendsView } from '@/components/views/friends-view'
 import { MarketView } from '@/components/views/market-view'
+import { McpView } from '@/components/views/mcp-view'
 import { PcbPlazaView } from '@/components/views/pcb-plaza-view'
 import { SettingsView } from '@/components/views/settings-view'
 import { VaultView } from '@/components/views/vault-view'
@@ -65,6 +75,7 @@ const SECTION_TITLES: Record<NavSection, { en: string; zh: string }> = {
   market: { en: 'Stash Market', zh: '料场' },
   vault: { en: 'Shared Stashes', zh: '共享料库与配单' },
   friends: { en: 'Friends & Card', zh: '好友与名片' },
+  mcp: { en: 'MCP Bridge', zh: 'MCP 助手' },
   settings: { en: 'Settings', zh: '设置与云备份' },
 }
 
@@ -85,7 +96,7 @@ const sectionResources: Partial<Record<NavSection, Resource[]>> = {
 }
 
 export function App() {
-  const { tr, t } = useI18n()
+  const { tr, t, lang } = useI18n()
   // Capture shared vault invite link (?invite=...) before login
   const [hasInviteParam] = useState<boolean>(() => {
     const inv = new URLSearchParams(window.location.search).get('invite')
@@ -126,6 +137,90 @@ export function App() {
   const [quoteRevision, setQuoteRevision] = useState('')
   const [isSyncing, setIsSyncing] = useState(false)
   const [backendOnline, setBackendOnline] = useState(false)
+  const [mcpStatus, setMcpStatus] = useState<McpBridgeStatus | null>(null)
+  const [mcpLoading, setMcpLoading] = useState(false)
+  const [cachedMcpKey, setCachedMcpKeyState] = useState('')
+
+  const refreshMcpStatus = useCallback(async (authToken: string) => {
+    setMcpLoading(true)
+    try {
+      const status = await apiJson<McpBridgeStatus>('/studio/api/mcp/status', undefined, authToken)
+      setMcpStatus(status)
+    } catch {
+      // keep previous state on transient network hiccup
+    } finally {
+      setMcpLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!token || !currentMember) return
+    let active = true
+    const cached = getCachedMcpKey(currentMember.id)
+    if (active) setCachedMcpKeyState(cached)
+    void refreshMcpStatus(token)
+    const onFocus = () => {
+      if (active) void refreshMcpStatus(token)
+    }
+    window.addEventListener('focus', onFocus)
+    const timer = window.setInterval(() => {
+      if (active) void refreshMcpStatus(token)
+    }, 12000)
+    return () => {
+      active = false
+      window.removeEventListener('focus', onFocus)
+      window.clearInterval(timer)
+    }
+  }, [token, currentMember, refreshMcpStatus])
+
+  const handleRotateMcpKey = useCallback(async (): Promise<string> => {
+    if (!token || !currentMember) return ''
+    const res = await apiJson<{ ok: boolean; apiKey: string }>(
+      '/studio/api/mcp/key',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ label: 'AI Bridge' }),
+      },
+      token
+    )
+    setCachedMcpKey(currentMember.id, res.apiKey)
+    setCachedMcpKeyState(res.apiKey)
+    await refreshMcpStatus(token)
+    return res.apiKey
+  }, [token, currentMember, refreshMcpStatus])
+
+  const handleRevokeMcpKey = useCallback(async () => {
+    if (!token || !currentMember) return
+    await apiJson('/studio/api/mcp/key', { method: 'DELETE' }, token)
+    clearCachedMcpKey(currentMember.id)
+    setCachedMcpKeyState('')
+    await refreshMcpStatus(token)
+  }, [token, currentMember, refreshMcpStatus])
+
+  const handleDisconnectMcpClients = useCallback(async () => {
+    if (!token) return
+    await apiJson('/studio/api/mcp/disconnect', { method: 'POST' }, token)
+    await refreshMcpStatus(token)
+  }, [token, refreshMcpStatus])
+
+  const handleEnsureAndCopyMcpPrompt = useCallback(async (): Promise<boolean> => {
+    let keyToUse = cachedMcpKey
+    if (!keyToUse && token && currentMember && !mcpStatus?.hasApiKey) {
+      try {
+        keyToUse = await handleRotateMcpKey()
+      } catch {
+        keyToUse = ''
+      }
+    }
+    const prompt = buildAiBridgePrompt(
+      lang,
+      getMcpEndpointUrl(),
+      keyToUse,
+      mcpStatus?.toolCount ?? 28
+    )
+    return copyText(prompt)
+  }, [cachedMcpKey, token, currentMember, mcpStatus, handleRotateMcpKey, lang])
 
   const [resourceState, setResourceState] = useState<Partial<Record<Resource, 'loading' | 'error'>>>({})
   const requestIds = useRef<Partial<Record<Resource, number>>>({})
@@ -600,6 +695,8 @@ export function App() {
           activeSection={activeSection}
           onSelectSection={setActiveSection}
           currentMember={currentMember}
+          mcpStatus={mcpStatus}
+          onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
           onUpdateProfile={handleUpdateProfile}
           onCreateMember={handleCreateMember}
           onLogout={() => void handleLogout()}
@@ -641,6 +738,8 @@ export function App() {
                 uploadBatches={uploadBatches}
                 footprints={footprints}
                 boards={boards}
+                mcpStatus={mcpStatus}
+                onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
                 onNavigate={setActiveSection}
                 onSyncJlc={() => void handleSyncJlc()}
                 isSyncing={isSyncing || !!gateway?.syncing}
@@ -738,6 +837,19 @@ export function App() {
                     .then(setCurrentMember)
                     .catch(() => undefined)
                 }}
+              />
+            )}
+            {activeSection === 'mcp' && (
+              <McpView
+                token={token}
+                mcpStatus={mcpStatus}
+                cachedApiKey={cachedMcpKey}
+                loading={mcpLoading}
+                onRefresh={() => refreshMcpStatus(token)}
+                onRotateKey={handleRotateMcpKey}
+                onRevokeKey={handleRevokeMcpKey}
+                onDisconnectClients={handleDisconnectMcpClients}
+                onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
               />
             )}
             {activeSection === 'settings' && (

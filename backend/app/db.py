@@ -39,6 +39,44 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+def resolve_member_row_by_token(conn: sqlite3.Connection, token: str):
+    """Resolve an active member row from either a web session token or a personal MCP API key (csk_...)."""
+    if not token:
+        return None
+    row = conn.execute(
+        """
+        SELECT m.* FROM sessions s
+        JOIN members m ON m.id = s.member_id
+        WHERE s.token = ?
+        """,
+        (token,),
+    ).fetchone()
+    if row:
+        return row
+    if token.startswith("csk_"):
+        key_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        krow = conn.execute(
+            """
+            SELECT k.id AS key_id, m.* FROM mcp_api_keys k
+            JOIN members m ON m.id = k.member_id
+            WHERE k.key_hash = ? AND k.revoked = 0
+            """,
+            (key_hash,),
+        ).fetchone()
+        if krow:
+            now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                conn.execute(
+                    "UPDATE mcp_api_keys SET last_used_at = ? WHERE id = ?",
+                    (now_ts, krow["key_id"]),
+                )
+                conn.commit()
+            except sqlite3.Error:
+                pass
+            return krow
+    return None
+
+
 def _auto_hot_backup(conn: sqlite3.Connection, from_version: int, to_version: int) -> None:
     """Create a consistent SQLite VACUUM INTO snapshot before major schema upgrades."""
     if from_version <= 0 or from_version >= to_version or not DB_PATH.exists():
@@ -607,5 +645,37 @@ def init_db() -> None:
                 ),
             )
 
-        if version < 7:
-            conn.execute("PRAGMA user_version = 7")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS mcp_api_keys (
+                id TEXT PRIMARY KEY,
+                member_id TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                key_prefix TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT 'AI Bridge',
+                revoked INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_mcp_api_keys_member
+                ON mcp_api_keys(member_id, revoked);
+
+            CREATE TABLE IF NOT EXISTS mcp_connections (
+                id TEXT PRIMARY KEY,
+                member_id TEXT NOT NULL,
+                client_name TEXT NOT NULL,
+                client_version TEXT NOT NULL DEFAULT '',
+                transport TEXT NOT NULL DEFAULT 'http',
+                last_tool TEXT NOT NULL DEFAULT '',
+                call_count INTEGER NOT NULL DEFAULT 0,
+                connected_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE(member_id, client_name, transport)
+            );
+            CREATE INDEX IF NOT EXISTS idx_mcp_connections_member
+                ON mcp_connections(member_id, last_seen_at DESC);
+            """
+        )
+
+        if version < 8:
+            conn.execute("PRAGMA user_version = 8")

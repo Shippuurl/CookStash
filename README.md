@@ -12,14 +12,14 @@
     ·
     <a href="https://discord.gg/9sFZJmADVv">Discord 社区</a>
     ·
-    <a href="https://tool.kervein.club/">Buy Me a Coffee</a>
+    <a href="#社区与支持">请喝咖啡</a>
   </p>
   <p>
     <a href="https://github.com/Shippuurl/CookStash/stargazers"><img src="https://img.shields.io/github/stars/Shippuurl/CookStash?style=flat&logo=github" alt="GitHub Stars" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/github/license/Shippuurl/CookStash?style=flat&logo=gnu" alt="License: AGPL-3.0" /></a>
     <a href="https://github.com/Shippuurl/CookStash/commits/main"><img src="https://img.shields.io/github/last-commit/Shippuurl/CookStash?style=flat&logo=git" alt="Last Commit" /></a>
     <a href="https://discord.gg/9sFZJmADVv"><img src="https://img.shields.io/badge/Discord-社区交流-5865F2?style=flat&logo=discord&logoColor=white" alt="Discord" /></a>
-    <a href="https://tool.kervein.club/"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-请喝咖啡-FFDD04?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
+    <a href="#社区与支持"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-赞赏支持-FFDD04?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
   </p>
   <p>
     <b>简体中文</b> · <a href="./docs/README.en.md">English</a>
@@ -38,20 +38,20 @@
 
 - **单容器零依赖部署**：前端 React + Vite 与后端 FastAPI + SQLite 打包为单一容器，无需外置数据库，一条 `docker compose up -d` 即可跑起来。
 - **跨 ECS 共享料场（联邦发现）**：你的节点和朋友自建的 CookStash 节点之间只需互相填入域名（基于 `/.well-known/cookstash-node.json` 只读协议），就能在一个界面直接浏览彼此公开的料场与 PCB 广场。
+- **原生 AI 桥接（28 项内置 MCP 能力）**：内置 Streamable HTTP MCP（`/studio/api/mcp`）与 stdio 桥接（30 项工具），支持个人 `csk_` 密钥与一键复制 AI 提示词；未桥接时点击左下角「料仔」会自动复制接入提示词，桥接成功后点击料仔解锁各种 PCB 硬件梗。
 - **管理员限次邀请码**：支持 `invite_only` 注册模式，管理员可按需设置邀请码**可用次数**（`1~1000` 次或 `0` = 不限次）、**有效天数**（`0` = 永久），并可随时一键**立即注销**。
 - **六层公网反滥用防护**：内置 HMAC-SHA256 签名防重放、蜜罐与耗时陷阱、ALTCHA v1 无感 PoW、Pillow 服务端生成 PCB 元件点选（Click）校验、200+ 临时邮箱域名拦截、GeoLite2 离线地理策略与 Nginx / Caddy + Fail2Ban 部署模板。
-- **AI 工具原生接入（MCP）**：内置零依赖 stdio MCP 服务端（`backend/mcp_stdio.py`），可直接在支持 MCP 的 AI 客户端中查库存、算缺料与管理采购单。
 
 ## 核心模块
 
 | 模块 | 能做什么 |
 | --- | --- |
 | **理料（库存与 BOM）** | 导入立创 / CSV / Excel BOM 清单，在线表格批量编辑，追踪价格曲线、安全库存与盘点/损耗记录 |
-| **炒料（我的板子）** | 多版本板卡 BOM 管理，一键核算可打样套数、精准列出缺料清单并记录出板扣料 |
+| **炒料（我的板子）** | 多版本板卡 BOM 管理，一键核算可打样套数、多板联合算缺料并记录出板扣料 |
 | **发料场（料场与共享料场）** | 将缺料一键发往料场匹配余料，支持接入其他自建 CookStash 节点的共享料场 |
-| **PCB 广场** | 发布原创或整理类 PCB 配方（快照隔离，修改私有库不影响公开帖子），一键转缺料需求 |
+| **PCB 广场** | 发布原创或整理类 PCB 配方（快照隔离，修改私有库不影响公开帖子），对比库存一键算缺料 |
+| **MCP 助手（AI 桥接）** | 28 项内置 HTTP MCP 工具 + 30 项 stdio 工具，覆盖库存、炒料、采购、料场、PCB 广场与邀请码管理 |
 | **私人料库与好友** | 公开展示层与交易联系层严格隔离，双向好友授权后可共享余量、发配料单并同步入库 |
-| **个人备份与恢复** | 一键导出/导入个人名下料库、板卡与封装的 JSON 备份，支持合并更新或覆盖恢复 |
 
 > 翻盒算料交给 CookStash，灵感和焊台留给你。
 
@@ -82,6 +82,42 @@ docker compose up -d --build
 
 常用环境变量详见 [`.env.example`](./.env.example)。
 
+### MCP 接入（让 AI 帮你管料炒板）
+
+支持 **Streamable HTTP MCP**（免装 Python，直接连你的本地或云端服务）与 **stdio MCP** 两种方式。在总览页的 **MCP 卡片**、侧边栏 **MCP 助手**，或直接点击左下角 **料仔** 均可一键复制现成的 AI 提示词与专属 `csk_` 密钥。
+
+**方式一：Streamable HTTP（推荐，28 项工具）**
+
+```json
+{
+  "mcpServers": {
+    "cookstash": {
+      "url": "https://your-cookstash-domain/studio/api/mcp",
+      "headers": {
+        "Authorization": "Bearer csk_your_personal_mcp_key"
+      }
+    }
+  }
+}
+```
+
+**方式二：stdio 本地模式（30 项工具，额外支持本地 `.xls/.xlsx/.csv` 直接入库）**
+
+```json
+{
+  "mcpServers": {
+    "cookstash": {
+      "command": "python3",
+      "args": ["/path/to/CookStash/backend/mcp_stdio.py"],
+      "env": {
+        "STUDIO_API_URL": "http://127.0.0.1:8160",
+        "STUDIO_API_TOKEN": "csk_your_personal_mcp_key"
+      }
+    }
+  }
+}
+```
+
 ### 本地开发
 
 ```bash
@@ -101,43 +137,32 @@ npm run dev
 python -m unittest discover -s backend/tests -v
 ```
 
-### MCP 接入（可选）
-
-内置 [`backend/mcp_stdio.py`](./backend/mcp_stdio.py) 提供 14 个 BOM / 板卡 / 采购工具，配置环境变量即可接入支持 MCP 的 AI 客户端：
-
-```json
-{
-  "mcpServers": {
-    "cookstash": {
-      "command": "python3",
-      "args": ["/path/to/CookStash/backend/mcp_stdio.py"],
-      "env": {
-        "STUDIO_API_URL": "http://127.0.0.1:8160",
-        "STUDIO_USERNAME": "your_username",
-        "STUDIO_PASSWORD": "your_password"
-      }
-    }
-  }
-}
-```
-
 ## 技术栈
 
 - **前端**：React 19 · TypeScript · Vite · Tailwind CSS v4 · shadcn/ui · Three.js · i18next（中英双语）
-- **后端**：FastAPI · SQLite（WAL）· Pillow 13（7 步图片安全清洗与验证码渲染）· `maxminddb`（可选 GeoLite2）
+- **后端**：FastAPI · SQLite（WAL）· 内置 MCP JSON-RPC 2.0 · Pillow 13 · `maxminddb`
 - **部署**：Docker 多阶段构建 · Nginx / Caddy · Fail2Ban
 
 ## 社区与支持
 
 - 交流反馈 / 分享你的自建料场节点：加入 [Discord 社区](https://discord.gg/9sFZJmADVv) 或提交 [GitHub Issue](https://github.com/Shippuurl/CookStash/issues)
 - 更多硬件与软件折腾笔记：访问作者博客 [blog.kervein.club](https://blog.kervein.club/)
-- 如果 CookStash 帮你在焊台前省下了不少时间，欢迎点亮右上角 **Star**，或前往 [tool.kervein.club](https://tool.kervein.club/) 请作者喝一杯咖啡（自愿打赏，量力而行）：
+- 如果 CookStash 帮你在焊台前省下了不少时间，欢迎点亮右上角 **Star**，或通过下方**爱发电 / 微信**请作者喝杯咖啡（自愿打赏，量力而行）：
 
-<p align="left">
-  <a href="https://tool.kervein.club/">
-    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-tool.kervein.club-FFDD04?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee at tool.kervein.club" />
-  </a>
-</p>
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/images/sponsor-afdian.jpg" alt="爱发电赞助" height="280" />
+      <br />
+      <sub>爱发电 · 为我发电</sub>
+    </td>
+    <td align="center">
+      <img src="./docs/images/sponsor-wechat.jpg" alt="微信赞赏码" height="280" />
+      <br />
+      <sub>微信扫码 · 请喝咖啡</sub>
+    </td>
+  </tr>
+</table>
 
 ## 开源协议
 

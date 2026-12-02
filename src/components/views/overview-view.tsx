@@ -1,16 +1,25 @@
+import { useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CircuitBoard,
+  Copy,
   Cpu,
+  Flame,
+  KeyRound,
+  Layers,
   Package,
+  Plug,
   RefreshCw,
+  ShoppingCart,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -24,6 +33,7 @@ import {
 } from '@/components/ui/table'
 import { CookStashMotionCanvas, type MotionSceneKind } from '@/components/webgl/motion-scenes'
 import { useI18n } from '@/lib/i18n'
+import type { McpBridgeStatus } from '@/lib/mcp'
 import type {
   BoardDesignItem,
   BomInventoryItem,
@@ -40,9 +50,20 @@ interface OverviewViewProps {
   uploadBatches: BomUploadBatch[]
   footprints: FootprintItem[]
   boards: BoardDesignItem[]
+  mcpStatus: McpBridgeStatus | null
+  onCopyMcpPrompt: () => Promise<boolean>
   onNavigate: (section: NavSection) => void
   onSyncJlc: () => void
   isSyncing: boolean
+}
+
+const MCP_CATEGORY_ICONS: Record<string, typeof Package> = {
+  inventory: Package,
+  boards: CircuitBoard,
+  procurement: ShoppingCart,
+  market: Flame,
+  plaza: Layers,
+  workspace: KeyRound,
 }
 
 const MOTION_STAGES: {
@@ -78,15 +99,35 @@ export function OverviewView({
   uploadBatches,
   footprints,
   boards,
+  mcpStatus,
+  onCopyMcpPrompt,
   onNavigate,
   onSyncJlc,
   isSyncing,
 }: OverviewViewProps) {
-  const { tr, t } = useI18n()
+  const { tr, t, lang } = useI18n()
+  const [promptCopied, setPromptCopied] = useState(false)
   const myItemsCount = bomItems.filter((i) => i.ownerId === currentMember.id).length
   const lowOrOosCount = bomItems.filter(
     (i) => i.quantity < i.safeMin || i.jlc.jlcStock === 0
   ).length
+
+  const mcpCategories = mcpStatus?.categories ?? [
+    { id: 'inventory', titleEn: 'Inventory & LCSC', titleZh: '库存与立创目录', descEn: 'Search stash, adjust stock & quotes', descZh: '查库存、盘点报损、查立创目录与行情' },
+    { id: 'boards', titleEn: 'Boards & Cooking', titleZh: '炒料与板卡齐套', descEn: 'Write BOMs, plan kits & deduct builds', descZh: '写板卡 BOM、多板算缺料、出板扣料' },
+    { id: 'procurement', titleEn: 'Procurement Loop', titleZh: '采购单闭环', descEn: 'Export shortages & receive into stock', descZh: '缺料导采购单、确认收货自动入库' },
+    { id: 'market', titleEn: 'Market & Peers', titleZh: '料场与共享节点', descEn: 'Post shortages & browse peer nodes', descZh: '发缺料到料场、聚合浏览共享料场' },
+    { id: 'plaza', titleEn: 'PCB Plaza', titleZh: 'PCB 广场与封装库', descEn: 'Compare community recipes vs. stash', descZh: '对比广场配方算缺料、查封装库' },
+    { id: 'workspace', titleEn: 'Invites & Backup', titleZh: '邀请码与备份', descEn: 'Manage invites & JSON snapshots', descZh: '管理限次/注销邀请码与资产快照' },
+  ]
+
+  async function handleCopyPromptClick() {
+    const ok = await onCopyMcpPrompt()
+    if (ok) {
+      setPromptCopied(true)
+      window.setTimeout(() => setPromptCopied(false), 2200)
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -200,6 +241,95 @@ export function OverviewView({
           </button>
         ))}
       </div>
+
+      {/* Prominent MCP AI Bridge Card */}
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Plug className="size-4 text-foreground" />
+              <CardTitle className="text-base">
+                {t('MCP · Connect Your AI', 'MCP · 桥接你的 AI')}
+              </CardTitle>
+              <Badge
+                variant={mcpStatus?.connected ? 'default' : 'outline'}
+                className={
+                  mcpStatus?.connected
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-600'
+                    : ''
+                }
+              >
+                {mcpStatus?.connected
+                  ? t(
+                      `Bridged · ${mcpStatus.activeClients[0]?.clientName || 'AI'}`,
+                      `已桥接 · ${mcpStatus.activeClients[0]?.clientName || 'AI'}`
+                    )
+                  : t('Not bridged', '未桥接 AI')}
+              </Badge>
+              <Badge variant="secondary" className="font-mono text-[11px]">
+                {t(`${mcpStatus?.toolCount ?? 28} tools`, `${mcpStatus?.toolCount ?? 28} 项能力`)}
+              </Badge>
+            </div>
+            <CardDescription>
+              {mcpStatus?.connected
+                ? t(
+                    `Active via ${mcpStatus.activeClients.length} client(s) · ${mcpStatus.totalCalls} tool calls recorded.`,
+                    `已接入 ${mcpStatus.activeClients.length} 个 AI 客户端，累计调用 ${mcpStatus.totalCalls} 次。现在点左下角料仔听听 PCB 梗吧。`
+                  )
+                : t(
+                    'Copy one prompt into Claude Code, Cursor, Antigravity, or Cline to give your AI full CookStash control.',
+                    '一键复制提示词发给 Claude Code / Cursor / Antigravity / Cline，立刻让 AI 帮你管库存、炒料算齐套、逛料场。'
+                  )}
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={() => void handleCopyPromptClick()}>
+              {promptCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {promptCopied
+                ? t('Prompt Copied', '已复制 AI 提示词')
+                : t('Copy AI Prompt', '复制 AI 提示词')}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => onNavigate('mcp')}>
+              {t('MCP Console', '进入 MCP 控制台')}
+              <ArrowUpRight className="size-4" />
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {mcpCategories.map((cat) => {
+              const Icon = MCP_CATEGORY_ICONS[cat.id] ?? Plug
+              const toolCount =
+                mcpStatus?.tools.filter((tl) => tl.category === cat.id).length ?? 0
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => onNavigate('mcp')}
+                  className="group flex items-start gap-2.5 rounded-lg border bg-muted/20 p-3 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40"
+                >
+                  <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold">
+                        {lang === 'en' ? cat.titleEn : cat.titleZh}
+                      </span>
+                      {toolCount > 0 && (
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {toolCount}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                      {lang === 'en' ? cat.descEn : cat.descZh}
+                    </p>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">

@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Camera,
+  Check,
   ChevronsUpDown,
   CircuitBoard,
   Cpu,
@@ -9,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   PackageCheck,
+  Plug,
   Search,
   Settings,
   Share2,
@@ -55,6 +57,7 @@ import {
 import { CookStashMascot, type MascotMood } from '@/components/webgl/cookstash-mascot'
 import { resolveApiUrl } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
+import { pickNextPcbMeme, type McpBridgeStatus } from '@/lib/mcp'
 import type { NavSection, StudioMember } from '@/types/studio'
 
 export interface ProfilePatchPayload {
@@ -72,6 +75,8 @@ interface AppSidebarProps {
   activeSection: NavSection
   onSelectSection: (section: NavSection) => void
   currentMember: StudioMember
+  mcpStatus: McpBridgeStatus | null
+  onCopyMcpPrompt: () => Promise<boolean>
   onUpdateProfile: (payload: ProfilePatchPayload) => Promise<void>
   onCreateMember: (payload: {
     username: string
@@ -98,13 +103,14 @@ const ASSET_NAV_ITEMS: {
   { id: 'market', key: 'nav.market', icon: Flame },
   { id: 'vault', key: 'nav.vault', icon: Share2 },
   { id: 'friends', key: 'nav.friends', icon: Users },
+  { id: 'mcp', key: 'nav.mcp', icon: Plug },
   { id: 'settings', key: 'nav.settings', icon: Settings },
 ]
 
 function sectionMascotMood(section: NavSection): MascotMood {
   if (section === 'market') return 'cooking'
   if (section === 'boards' || section === 'catalog' || section === 'plaza') return 'scanning'
-  if (section === 'vault' || section === 'friends') return 'matched'
+  if (section === 'vault' || section === 'friends' || section === 'mcp') return 'matched'
   return 'idle'
 }
 
@@ -146,12 +152,45 @@ export function AppSidebar({
   activeSection,
   onSelectSection,
   currentMember,
+  mcpStatus,
+  onCopyMcpPrompt,
   onUpdateProfile,
   onCreateMember,
   onLogout,
 }: AppSidebarProps) {
-  const { tr, t } = useI18n()
+  const { tr, t, lang } = useI18n()
   const [addOpen, setAddOpen] = useState(false)
+  const [mascotSpeech, setMascotSpeech] = useState<{ text: string; copied?: boolean } | null>(null)
+  const lastMemeIdxRef = useRef(-1)
+  const speechTimerRef = useRef<number>(0)
+
+  useEffect(() => {
+    return () => {
+      if (speechTimerRef.current) window.clearTimeout(speechTimerRef.current)
+    }
+  }, [])
+
+  function showMascotBubble(text: string, copied = false) {
+    setMascotSpeech({ text, copied })
+    if (speechTimerRef.current) window.clearTimeout(speechTimerRef.current)
+    speechTimerRef.current = window.setTimeout(() => {
+      setMascotSpeech(null)
+    }, 4500)
+  }
+
+  function handleMascotPoke() {
+    if (!mcpStatus?.connected) {
+      showMascotBubble(
+        t('Hook me up to your AI!', '把我接到你的 AI 上吧'),
+        true
+      )
+      void onCopyMcpPrompt()
+      return
+    }
+    const { text, index } = pickNextPcbMeme(lang, lastMemeIdxRef.current)
+    lastMemeIdxRef.current = index
+    showMascotBubble(text, false)
+  }
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -276,7 +315,19 @@ export function AppSidebar({
                       onClick={() => onSelectSection(item.id)}
                     >
                       <Icon />
-                      <span>{label}</span>
+                      <span className="flex-1 truncate">{label}</span>
+                      {item.id === 'mcp' && (
+                        <span
+                          className={`size-2 shrink-0 rounded-full group-data-[collapsible=icon]:hidden ${
+                            mcpStatus?.connected ? 'bg-emerald-500' : 'bg-amber-400/80'
+                          }`}
+                          title={
+                            mcpStatus?.connected
+                              ? t('AI bridged', '已桥接 AI')
+                              : t('Not bridged yet', '尚未桥接 AI')
+                          }
+                        />
+                      )}
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 )
@@ -287,10 +338,26 @@ export function AppSidebar({
       </SidebarContent>
 
       <SidebarFooter>
-        <div className="flex justify-center py-1 group-data-[collapsible=icon]:hidden">
+        <div className="relative flex justify-center py-1 group-data-[collapsible=icon]:hidden">
+          {mascotSpeech && (
+            <div
+              role="status"
+              className="animate-in fade-in slide-in-from-bottom-1 absolute bottom-full left-1/2 z-30 mb-1.5 w-[212px] -translate-x-1/2 rounded-xl border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
+            >
+              <p className="leading-relaxed font-medium">{mascotSpeech.text}</p>
+              {mascotSpeech.copied && (
+                <div className="mt-1 flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                  <Check className="size-3 shrink-0" />
+                  <span>{t('AI setup prompt copied', '已自动复制 AI 接入提示词')}</span>
+                </div>
+              )}
+              <div className="absolute -bottom-1 left-1/2 size-2 -translate-x-1/2 rotate-45 border-r border-b bg-popover/95" />
+            </div>
+          )}
           <CookStashMascot
             size="mini"
             mood={sectionMascotMood(activeSection)}
+            onPoke={handleMascotPoke}
             className="h-32 w-32"
           />
         </div>

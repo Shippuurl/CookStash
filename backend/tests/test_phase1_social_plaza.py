@@ -72,10 +72,10 @@ class TestPhase1SocialAndPlaza(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 )
             ]
-        self.assertEqual(ver, 7)
+        self.assertEqual(ver, 8)
         self.assertEqual(jmode.lower(), "wal")
         self.assertEqual(bto, 5000)
-        self.assertEqual(len(tables), 31)
+        self.assertEqual(len(tables), 33)
 
     def test_02_two_layer_profiles_and_bilateral_friendships(self) -> None:
         tok_a, mem_a = self._register("alice_chef", name="Alice")

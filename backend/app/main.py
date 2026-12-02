@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictInt
 import uuid
 
-from app.db import get_conn, hash_password, init_db, verify_password
+from app.db import get_conn, hash_password, init_db, resolve_member_row_by_token, verify_password
 from app.planning import group_requirements, load_selection, stock_plan
 from app.jlc_sync import JLC_HEADERS, discover_gateway, fetch_jlc_part_quote
 from app import catalog
@@ -46,6 +46,7 @@ from app.anti_abuse import (
     require_verified_token,
     router as anti_abuse_router,
 )
+from app.mcp_server import router as mcp_router
 
 ORDER_IDS = tuple(
     x.strip()
@@ -102,6 +103,7 @@ app.include_router(market_router)
 app.include_router(social_router)
 app.include_router(pcb_market_router)
 app.include_router(anti_abuse_router)
+app.include_router(mcp_router)
 
 
 def row_to_member(r, *, include_private: bool = True) -> dict:
@@ -131,14 +133,7 @@ def require_member(authorization: str | None = Header(default=None)) -> dict:
     if not token:
         raise HTTPException(status_code=401, detail="无效登录凭证")
     with get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT m.* FROM sessions s
-            JOIN members m ON m.id = s.member_id
-            WHERE s.token = ?
-            """,
-            (token,),
-        ).fetchone()
+        row = resolve_member_row_by_token(conn, token)
     if not row:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     return row_to_member(row)

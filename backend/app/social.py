@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Requ
 from pydantic import BaseModel, Field
 
 from app.anti_abuse import enforce_rate_limit
-from app.db import get_conn
+from app.db import get_conn, resolve_member_row_by_token
 from app.security import (
     read_limited_upload,
     sanitize_and_save_image,
@@ -54,14 +54,7 @@ def _optional_member(authorization: str | None = Header(default=None)) -> dict |
     if not token:
         return None
     with get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT m.* FROM sessions s
-            JOIN members m ON m.id = s.member_id
-            WHERE s.token = ?
-            """,
-            (token,),
-        ).fetchone()
+        row = resolve_member_row_by_token(conn, token)
     if not row:
         return None
     return {
