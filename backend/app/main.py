@@ -35,7 +35,7 @@ from app.security import (
 )
 from app.vault import router as vault_router
 from app.market import router as market_router
-from app.social import router as social_router
+from app.social import get_friendship_status, router as social_router
 from app.pcb_market import router as pcb_market_router
 from app.anti_abuse import (
     check_honeypot,
@@ -729,17 +729,45 @@ def list_bom(
     owner_id: str | None = None, member: dict = Depends(require_member)
 ) -> list[dict]:
     with get_conn() as conn:
-        if owner_id == "all" and member["isAdmin"]:
-            rows = conn.execute(
-                "SELECT * FROM bom_items ORDER BY updated_at DESC, id"
-            ).fetchall()
+        if owner_id == "all":
+            if member["isAdmin"]:
+                rows = conn.execute(
+                    "SELECT * FROM bom_items ORDER BY updated_at DESC, id"
+                ).fetchall()
+            else:
+                uid = member["id"]
+                allowed_ids: set[str] = {uid}
+                for r in conn.execute(
+                    """
+                    SELECT CASE WHEN user_low_id = ? THEN user_high_id ELSE user_low_id END AS other_id
+                    FROM friendships
+                    WHERE (user_low_id = ? OR user_high_id = ?) AND status = 'accepted'
+                    """,
+                    (uid, uid, uid),
+                ).fetchall():
+                    allowed_ids.add(r["other_id"])
+                for r in conn.execute(
+                    "SELECT vault_owner_id FROM vault_memberships WHERE guest_id = ? AND status = 'approved'",
+                    (uid,),
+                ).fetchall():
+                    allowed_ids.add(r["vault_owner_id"])
+                placeholders = ",".join("?" for _ in allowed_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM bom_items WHERE owner_id IN ({placeholders}) ORDER BY updated_at DESC, id",
+                    tuple(allowed_ids),
+                ).fetchall()
         else:
             target_owner = member["id"]
-            if owner_id and owner_id != "all" and owner_id != member["id"]:
-                if member["isAdmin"] or conn.execute(
-                    "SELECT 1 FROM vault_memberships WHERE vault_owner_id = ? AND guest_id = ? AND status = 'approved'",
-                    (owner_id, member["id"]),
-                ).fetchone():
+            if owner_id and owner_id != member["id"]:
+                is_friend = get_friendship_status(conn, member["id"], owner_id) == "accepted"
+                is_vault_guest = (
+                    conn.execute(
+                        "SELECT 1 FROM vault_memberships WHERE vault_owner_id = ? AND guest_id = ? AND status = 'approved'",
+                        (owner_id, member["id"]),
+                    ).fetchone()
+                    is not None
+                )
+                if member["isAdmin"] or is_friend or is_vault_guest:
                     target_owner = owner_id
                 else:
                     raise HTTPException(status_code=403, detail="无权访问该私人料库")

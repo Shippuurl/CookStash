@@ -31,11 +31,13 @@ import type {
   StockAdjustmentRecord,
   BomUploadBatch,
   FootprintItem,
+  FriendshipEntry,
   GatewayStatus,
   NavSection,
   PriceHistoryPoint,
   PublishDemandResult,
   PurchaseRequestItem,
+  SocialNoticeItem,
   StudioMember,
 } from '@/types/studio'
 
@@ -148,15 +150,29 @@ export function App() {
     return saved && saved in SECTION_TITLES ? (saved as NavSection) : 'overview'
   })
   const [bomInitialFilter, setBomInitialFilter] = useState<'all' | 'alert'>('all')
+  const [bomInitialOwner, setBomInitialOwner] = useState<string>('mine')
   const [cmdOpen, setCmdOpen] = useState(false)
 
   const setActiveSection = useCallback((section: NavSection) => {
-    if (section !== 'bom') setBomInitialFilter('all')
+    if (section !== 'bom') {
+      setBomInitialFilter('all')
+      setBomInitialOwner('mine')
+    }
     localStorage.setItem(SECTION_KEY, section)
     if (window.location.hash !== `#${section}`) {
       window.history.pushState(null, '', `#${section}`)
     }
     setActiveSectionState(section)
+  }, [])
+
+  const handleOpenFriendStash = useCallback((memberId: string) => {
+    setBomInitialFilter('all')
+    setBomInitialOwner(memberId)
+    localStorage.setItem(SECTION_KEY, 'bom')
+    if (window.location.hash !== '#bom') {
+      window.history.pushState(null, '', '#bom')
+    }
+    setActiveSectionState('bom')
   }, [])
 
   useEffect(() => {
@@ -194,6 +210,232 @@ export function App() {
   const [mcpLoading, setMcpLoading] = useState(false)
   const [cachedMcpKey, setCachedMcpKeyState] = useState('')
   const prevAuditIdRef = useRef<string>('')
+
+  // Real-time social / friend request polling + persistent mascot notification stack
+  const [acceptedFriends, setAcceptedFriends] = useState<FriendshipEntry[]>([])
+  const [incomingRequests, setIncomingRequests] = useState<FriendshipEntry[]>([])
+  const [acceptedNotices, setAcceptedNotices] = useState<SocialNoticeItem[]>([])
+  const [socialRev, setSocialRev] = useState(0)
+  const [socialBusyId, setSocialBusyId] = useState('')
+  const prevIncomingIdsRef = useRef<Set<string> | null>(null)
+  const prevSocialSigRef = useRef<string>('')
+
+  const readSeenFriends = useCallback((uid: string): Set<string> | null => {
+    try {
+      const raw = localStorage.getItem(`cookstash_seen_friends_${uid}`)
+      if (!raw) return null
+      return new Set(JSON.parse(raw) as string[])
+    } catch {
+      return null
+    }
+  }, [])
+
+  const writeSeenFriends = useCallback((uid: string, ids: Set<string>) => {
+    try {
+      localStorage.setItem(`cookstash_seen_friends_${uid}`, JSON.stringify(Array.from(ids)))
+    } catch {
+      // ignore storage quota
+    }
+  }, [])
+
+  const saveAcceptedNotices = useCallback((uid: string, list: SocialNoticeItem[]) => {
+    setAcceptedNotices(list)
+    try {
+      localStorage.setItem(`cookstash_accepted_notices_${uid}`, JSON.stringify(list.slice(0, 10)))
+    } catch {
+      // ignore storage quota
+    }
+  }, [])
+
+  const refreshSocialStatus = useCallback(async (authToken: string, uid: string) => {
+    try {
+      const frRes = await apiJson<{
+        friends: FriendshipEntry[]
+        incoming: FriendshipEntry[]
+        outgoing: FriendshipEntry[]
+        blocked: FriendshipEntry[]
+      }>('/studio/api/social/friends', undefined, authToken)
+
+      setAcceptedFriends(frRes.friends)
+      setIncomingRequests(frRes.incoming)
+
+      const sig = [
+        frRes.friends.map((f) => `${f.memberId}:${f.updatedAt}`).join(','),
+        frRes.incoming.map((i) => `${i.id}:${i.updatedAt}`).join(','),
+        frRes.outgoing.map((o) => `${o.id}:${o.updatedAt}`).join(','),
+      ].join('|')
+      if (prevSocialSigRef.current && sig !== prevSocialSigRef.current) {
+        setSocialRev((r) => r + 1)
+      }
+      prevSocialSigRef.current = sig
+
+      // Detect newly arrived incoming friend requests
+      const currIncomingIds = new Set(frRes.incoming.map((i) => i.id))
+      if (prevIncomingIdsRef.current !== null) {
+        for (const req of frRes.incoming) {
+          if (!prevIncomingIdsRef.current.has(req.id)) {
+            toast.info(
+              lang === 'en'
+                ? `${req.profile.name} sent you a friend request`
+                : `${req.profile.name} 请求加你为好友`,
+              {
+                actionLabel: lang === 'en' ? 'Review' : '去处理',
+                onAction: () => setActiveSection('friends'),
+              }
+            )
+          }
+        }
+      }
+      prevIncomingIdsRef.current = currIncomingIds
+
+      // Detect newly accepted outgoing friend requests
+      const seen = readSeenFriends(uid)
+      const currentFriendIds = new Set(frRes.friends.map((f) => f.memberId))
+      if (seen === null) {
+        writeSeenFriends(uid, currentFriendIds)
+      } else {
+        const newlyAccepted = frRes.friends.filter((f) => !seen.has(f.memberId))
+        if (newlyAccepted.length > 0) {
+          const nextSeen = new Set([...seen, ...currentFriendIds])
+          writeSeenFriends(uid, nextSeen)
+          setAcceptedNotices((prev) => {
+            const existingIds = new Set(prev.map((n) => n.memberId))
+            const additions: SocialNoticeItem[] = newlyAccepted
+              .filter((f) => !existingIds.has(f.memberId))
+              .map((f) => ({
+                id: `acc-${f.id}-${f.updatedAt}`,
+                kind: 'request_accepted',
+                memberId: f.memberId,
+                name: f.profile.name,
+                username: f.profile.username,
+                initials: f.profile.initials,
+                avatarUrl: f.profile.avatarUrl,
+                timestamp: f.updatedAt,
+              }))
+            const merged = [...additions, ...prev].slice(0, 10)
+            try {
+              localStorage.setItem(`cookstash_accepted_notices_${uid}`, JSON.stringify(merged))
+            } catch {
+              // ignore
+            }
+            return merged
+          })
+          for (const f of newlyAccepted) {
+            toast.success(
+              lang === 'en'
+                ? `${f.profile.name} accepted your friend request`
+                : `${f.profile.name} 已同意你的好友申请`,
+              {
+                actionLabel: lang === 'en' ? 'View Stash' : '看TA库存',
+                onAction: () => handleOpenFriendStash(f.memberId),
+              }
+            )
+          }
+        } else {
+          // Prune unfriended ids from seen set so future re-accepts notify cleanly
+          const pruned = new Set([...seen].filter((id) => currentFriendIds.has(id)))
+          if (pruned.size !== seen.size) writeSeenFriends(uid, pruned)
+        }
+      }
+    } catch {
+      // ignore transient network errors during background polling
+    }
+  }, [lang, setActiveSection, handleOpenFriendStash, readSeenFriends, writeSeenFriends])
+
+  useEffect(() => {
+    if (!token || !currentMember) return
+    const uid = currentMember.id
+    prevIncomingIdsRef.current = null
+    prevSocialSigRef.current = ''
+    try {
+      const saved = localStorage.getItem(`cookstash_accepted_notices_${uid}`)
+      setAcceptedNotices(saved ? (JSON.parse(saved) as SocialNoticeItem[]) : [])
+    } catch {
+      setAcceptedNotices([])
+    }
+    let active = true
+    void refreshSocialStatus(token, uid)
+    const onResume = () => {
+      if (active && !document.hidden) void refreshSocialStatus(token, uid)
+    }
+    window.addEventListener('focus', onResume)
+    document.addEventListener('visibilitychange', onResume)
+    const timer = window.setInterval(() => {
+      if (active && !document.hidden) void refreshSocialStatus(token, uid)
+    }, 8000)
+    return () => {
+      active = false
+      window.removeEventListener('focus', onResume)
+      document.removeEventListener('visibilitychange', onResume)
+      window.clearInterval(timer)
+    }
+  }, [token, currentMember, refreshSocialStatus])
+
+  const handleAcceptFriendFromSidebar = useCallback(async (memberId: string, name: string) => {
+    if (!token || !currentMember) return
+    setSocialBusyId(memberId)
+    try {
+      // Pre-mark as seen so WE do not receive an "accepted your request" alert for our own accept click
+      const seen = readSeenFriends(currentMember.id) ?? new Set<string>()
+      seen.add(memberId)
+      writeSeenFriends(currentMember.id, seen)
+      await apiJson(
+        `/studio/api/social/friends/${encodeURIComponent(memberId)}/respond`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ decision: 'accept' }),
+        },
+        token
+      )
+      toast.success(
+        lang === 'en'
+          ? `You and ${name} are now friends.`
+          : `已同意 ${name} 的好友申请，现在可直接查看 TA 的库存。`,
+        {
+          actionLabel: lang === 'en' ? 'View Stash' : '看TA库存',
+          onAction: () => handleOpenFriendStash(memberId),
+        }
+      )
+      await refreshSocialStatus(token, currentMember.id)
+      setSocialRev((r) => r + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSocialBusyId('')
+    }
+  }, [token, currentMember, lang, readSeenFriends, writeSeenFriends, handleOpenFriendStash, refreshSocialStatus])
+
+  const handleIgnoreFriendFromSidebar = useCallback(async (memberId: string, name: string) => {
+    if (!token || !currentMember) return
+    setSocialBusyId(memberId)
+    try {
+      await apiJson(
+        `/studio/api/social/friends/${encodeURIComponent(memberId)}/respond`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ decision: 'reject' }),
+        },
+        token
+      )
+      toast.info(lang === 'en' ? `Ignored ${name}'s request.` : `已忽略 ${name} 的好友申请。`)
+      await refreshSocialStatus(token, currentMember.id)
+      setSocialRev((r) => r + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSocialBusyId('')
+    }
+  }, [token, currentMember, lang, refreshSocialStatus])
+
+  const handleDismissSocialNotice = useCallback((noticeId: string) => {
+    if (!currentMember) return
+    saveAcceptedNotices(
+      currentMember.id,
+      acceptedNotices.filter((n) => n.id !== noticeId)
+    )
+  }, [currentMember, acceptedNotices, saveAcceptedNotices])
 
   const refreshMcpStatus = useCallback(async (authToken: string) => {
     setMcpLoading(true)
@@ -761,6 +1003,21 @@ export function App() {
     ? gateway.lastSync.syncedAt.slice(0, 19).replace('T', ' ')
     : ''
 
+  const socialNotices: SocialNoticeItem[] = [
+    ...incomingRequests.map((req): SocialNoticeItem => ({
+      id: `req-${req.id}`,
+      kind: 'incoming_request',
+      memberId: req.memberId,
+      name: req.profile.name,
+      username: req.profile.username,
+      initials: req.profile.initials,
+      avatarUrl: req.profile.avatarUrl,
+      note: req.note,
+      timestamp: req.updatedAt,
+    })),
+    ...acceptedNotices,
+  ].sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+
   return (
     <TooltipProvider>
       <SidebarProvider>
@@ -769,7 +1026,16 @@ export function App() {
           onSelectSection={setActiveSection}
           currentMember={currentMember}
           mcpStatus={mcpStatus}
-          navBadges={{ procurement: pendingProcurementCount }}
+          navBadges={{
+            procurement: pendingProcurementCount,
+            friends: socialNotices.length,
+          }}
+          socialNotices={socialNotices}
+          socialBusyId={socialBusyId}
+          onAcceptFriendRequest={handleAcceptFriendFromSidebar}
+          onIgnoreFriendRequest={handleIgnoreFriendFromSidebar}
+          onDismissSocialNotice={handleDismissSocialNotice}
+          onOpenFriendStash={handleOpenFriendStash}
           onCopyMcpPrompt={handleEnsureAndCopyMcpPrompt}
           onUpdateProfile={handleUpdateProfile}
           onCreateMember={handleCreateMember}
@@ -852,12 +1118,15 @@ export function App() {
             )}
             {activeSection === 'bom' && (
               <BomInventoryView
+                token={token}
                 gateway={gateway}
                 members={members}
+                acceptedFriends={acceptedFriends}
                 currentMember={currentMember}
                 items={bomItems}
                 loading={resourceState.bom === 'loading'}
                 initialStatusFilter={bomInitialFilter}
+                initialOwnerFilter={bomInitialOwner}
                 onAddBomItem={(item) => void handleAddBomItem(item)}
                 onUploadCsvFile={handleUploadBomCsv}
                 onSearchCatalog={query => { setCatalogQuery(query); setActiveSection('catalog') }}
@@ -941,6 +1210,17 @@ export function App() {
               <FriendsView
                 token={token}
                 currentMember={currentMember}
+                socialRev={socialRev}
+                onOpenFriendStash={handleOpenFriendStash}
+                onSocialChanged={(acceptedMemberId) => {
+                  if (acceptedMemberId) {
+                    const seen = readSeenFriends(currentMember.id) ?? new Set<string>()
+                    seen.add(acceptedMemberId)
+                    writeSeenFriends(currentMember.id, seen)
+                  }
+                  void refreshSocialStatus(token, currentMember.id)
+                  void refreshStudioData(token, ['members'])
+                }}
                 onMemberSynced={() => {
                   void apiJson<StudioMember>('/studio/api/auth/me', undefined, token)
                     .then(setCurrentMember)

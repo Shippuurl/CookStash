@@ -16,9 +16,11 @@ import {
   Share2,
   ShoppingCart,
   Trash2,
+  UserCheck,
   UserCog,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -59,7 +61,7 @@ import { CookStashMascot, type MascotMood } from '@/components/webgl/cookstash-m
 import { resolveApiUrl } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
 import { pickNextPcbMeme, type McpBridgeStatus } from '@/lib/mcp'
-import type { NavSection, StudioMember } from '@/types/studio'
+import type { NavSection, SocialNoticeItem, StudioMember } from '@/types/studio'
 
 export interface ProfilePatchPayload {
   name: string
@@ -78,6 +80,12 @@ interface AppSidebarProps {
   currentMember: StudioMember
   mcpStatus: McpBridgeStatus | null
   navBadges?: Partial<Record<NavSection, number>>
+  socialNotices?: SocialNoticeItem[]
+  socialBusyId?: string
+  onAcceptFriendRequest?: (memberId: string, name: string) => Promise<void>
+  onIgnoreFriendRequest?: (memberId: string, name: string) => Promise<void>
+  onDismissSocialNotice?: (noticeId: string) => void
+  onOpenFriendStash?: (memberId: string) => void
   onCopyMcpPrompt: () => Promise<boolean>
   onUpdateProfile: (payload: ProfilePatchPayload) => Promise<void>
   onCreateMember: (payload: {
@@ -170,6 +178,12 @@ export function AppSidebar({
   currentMember,
   mcpStatus,
   navBadges,
+  socialNotices = [],
+  socialBusyId = '',
+  onAcceptFriendRequest,
+  onIgnoreFriendRequest,
+  onDismissSocialNotice,
+  onOpenFriendStash,
   onCopyMcpPrompt,
   onUpdateProfile,
   onCreateMember,
@@ -371,6 +385,132 @@ export function AppSidebar({
       </SidebarContent>
 
       <SidebarFooter>
+        {socialNotices.length > 0 && (
+          <div
+            aria-label={t('Recent friend notifications', '最近好友动态提醒')}
+            className="space-y-1.5 px-1 pb-1 group-data-[collapsible=icon]:hidden"
+          >
+            <div className="flex items-center justify-between px-1 text-[10px] font-medium text-muted-foreground">
+              <span className="flex items-center gap-1">
+                <span className="size-1.5 rounded-full bg-amber-500" />
+                {t('Friend Alerts', '好友动态')} ({socialNotices.length})
+              </span>
+              {socialNotices.length > 3 && (
+                <button
+                  type="button"
+                  className="text-[10px] text-primary hover:underline"
+                  onClick={() => {
+                    onSelectSection('friends')
+                    if (isMobile) setOpenMobile(false)
+                  }}
+                >
+                  {t(`+${socialNotices.length - 3} more`, `查看全部`)}
+                </button>
+              )}
+            </div>
+            {socialNotices.slice(0, 3).map((notice) => {
+              const busy = socialBusyId === notice.memberId
+              const isIncoming = notice.kind === 'incoming_request'
+              return (
+                <div
+                  key={notice.id}
+                  className="rounded-lg border bg-card/95 p-2 text-[11px] shadow-xs transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isIncoming}
+                      title={
+                        isIncoming
+                          ? notice.name
+                          : t(`View ${notice.name}'s inventory`, `点击查看 ${notice.name} 的库存`)
+                      }
+                      onClick={() => {
+                        if (!isIncoming && onOpenFriendStash) {
+                          onOpenFriendStash(notice.memberId)
+                          onDismissSocialNotice?.(notice.id)
+                          if (isMobile) setOpenMobile(false)
+                        }
+                      }}
+                      className={isIncoming ? 'shrink-0' : 'shrink-0 rounded-md hover:ring-2 hover:ring-primary'}
+                    >
+                      <Avatar className="size-6 rounded-md">
+                        {notice.avatarUrl && (
+                          <AvatarImage src={resolveApiUrl(notice.avatarUrl)} alt={notice.name} />
+                        )}
+                        <AvatarFallback className="rounded-md text-[10px]">
+                          {notice.initials}
+                        </AvatarFallback>
+                      </Avatar>
+                    </button>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="truncate font-medium">{notice.name}</div>
+                      <div className="truncate text-[10px] text-muted-foreground">
+                        {isIncoming
+                          ? notice.note || t('Sent a friend request', '请求加你为好友')
+                          : t('Accepted your friend request', '已同意你的好友申请')}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    {isIncoming ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="h-6 flex-1 px-2 text-[11px]"
+                          disabled={busy}
+                          onClick={() => void onAcceptFriendRequest?.(notice.memberId, notice.name)}
+                        >
+                          <Check className="size-3" />
+                          {t('Accept', '同意')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 flex-1 px-2 text-[11px]"
+                          disabled={busy}
+                          onClick={() => void onIgnoreFriendRequest?.(notice.memberId, notice.name)}
+                        >
+                          <X className="size-3" />
+                          {t('Ignore', '忽略')}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          className="h-6 flex-1 px-2 text-[11px]"
+                          onClick={() => {
+                            onOpenFriendStash?.(notice.memberId)
+                            onDismissSocialNotice?.(notice.id)
+                            if (isMobile) setOpenMobile(false)
+                          }}
+                        >
+                          <UserCheck className="size-3" />
+                          {t('Stash', '看库存')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px] text-muted-foreground"
+                          onClick={() => onDismissSocialNotice?.(notice.id)}
+                        >
+                          {t('Ignore', '忽略')}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
         <div className="relative flex justify-center py-1 group-data-[collapsible=icon]:hidden">
           {mascotSpeech && (
             <div

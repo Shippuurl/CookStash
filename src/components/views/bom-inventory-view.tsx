@@ -1,8 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, Copy, Download, FileSpreadsheet, LineChart, RefreshCw, Search, Upload, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  LineChart,
+  RefreshCw,
+  Search,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
 import { StockAdjustmentDialog, type StockAdjustmentActions } from '@/components/stock-adjustment-dialog'
 import { copyText } from '@/lib/copy-text'
+import { apiJson, resolveApiUrl } from '@/lib/api'
 import { PriceHistoryDialog } from '@/components/price-history-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -41,16 +58,28 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { toast } from '@/lib/toast'
-import type { BomInventoryItem, GatewayStatus, PriceHistoryPoint, StudioMember } from '@/types/studio'
+import type {
+  BomInventoryItem,
+  FriendshipEntry,
+  GatewayStatus,
+  PriceHistoryPoint,
+  StudioMember,
+} from '@/types/studio'
+
+type SortKey = 'updated' | 'lcsc' | 'name' | 'footprint' | 'quantity' | 'jlcStock' | 'unitPrice'
+type SortDir = 'asc' | 'desc'
 
 interface BomInventoryViewProps extends StockAdjustmentActions {
+  token: string
   gateway: GatewayStatus | null
   quoteRevision: string
   members: StudioMember[]
+  acceptedFriends?: FriendshipEntry[]
   currentMember: StudioMember
   items: BomInventoryItem[]
   loading?: boolean
   initialStatusFilter?: 'all' | 'alert'
+  initialOwnerFilter?: string
   onAddBomItem: (item: BomInventoryItem) => void
   onUploadCsvFile: (file: File, batchRef: string) => Promise<{
     inserted: number
@@ -67,13 +96,16 @@ interface BomInventoryViewProps extends StockAdjustmentActions {
 }
 
 export function BomInventoryView({
+  token,
   gateway,
   quoteRevision,
   members,
+  acceptedFriends = [],
   currentMember,
   items,
   loading = false,
   initialStatusFilter = 'all',
+  initialOwnerFilter = 'mine',
   onAddBomItem,
   onUploadCsvFile,
   onAdjustStock,
@@ -84,17 +116,77 @@ export function BomInventoryView({
   onFetchPriceHistory,
 }: BomInventoryViewProps) {
   const { t } = useI18n()
-  const [ownerFilter, setOwnerFilter] = useState<string>('all')
+  const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter || 'mine')
   const [statusFilter, setStatusFilter] = useState<'all' | 'alert' | 'pending'>(initialStatusFilter)
   const [columnPreset, setColumnPreset] = useState<'engineering' | 'quotes'>('engineering')
+  const [sortKey, setSortKey] = useState<SortKey>('updated')
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [query, setQuery] = useState('')
+  const [remoteItems, setRemoteItems] = useState<BomInventoryItem[] | null>(null)
+  const [remoteLoading, setRemoteLoading] = useState(false)
+  const [remoteError, setRemoteError] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
-  const editingItem = items.find(item => item.id === editingId && item.ownerId === currentMember.id)
   const [uploadOpen, setUploadOpen] = useState(false)
 
   useEffect(() => {
     setStatusFilter(initialStatusFilter)
   }, [initialStatusFilter])
+
+  useEffect(() => {
+    if (initialOwnerFilter) setOwnerFilter(initialOwnerFilter)
+  }, [initialOwnerFilter])
+
+  const isViewingOwnOnly = ownerFilter === 'mine' || ownerFilter === currentMember.id
+
+  useEffect(() => {
+    if (isViewingOwnOnly) {
+      setRemoteItems(null)
+      setRemoteError('')
+      setRemoteLoading(false)
+      return
+    }
+    let active = true
+    setRemoteLoading(true)
+    setRemoteError('')
+    apiJson<BomInventoryItem[]>(
+      `/studio/api/bom?owner_id=${encodeURIComponent(ownerFilter)}`,
+      undefined,
+      token
+    )
+      .then((data) => {
+        if (active) setRemoteItems(data)
+      })
+      .catch((err) => {
+        if (active) {
+          setRemoteItems([])
+          setRemoteError(err instanceof Error ? err.message : String(err))
+        }
+      })
+      .finally(() => {
+        if (active) setRemoteLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [ownerFilter, isViewingOwnOnly, token])
+
+  const activeItems = isViewingOwnOnly ? items : (remoteItems ?? [])
+  const editingItem = activeItems.find((item) => item.id === editingId && item.ownerId === currentMember.id)
+  const isTableLoading = loading || remoteLoading
+
+  function toggleSort(field: SortKey) {
+    if (sortKey === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(field)
+      setSortDir(field === 'quantity' || field === 'lcsc' || field === 'name' || field === 'footprint' ? 'asc' : 'desc')
+    }
+  }
+
+  function renderSortIcon(field: SortKey) {
+    if (sortKey !== field) return <ArrowUpDown className="size-3 opacity-45" />
+    return sortDir === 'asc' ? <ArrowUp className="size-3 text-primary" /> : <ArrowDown className="size-3 text-primary" />
+  }
 
   const [formLcsc, setFormLcsc] = useState('')
   const [formMpn, setFormMpn] = useState('')
@@ -125,45 +217,135 @@ export function BomInventoryView({
     if (ok) toast.success(t(`Copied ${item.lcscCode}`, `已复制料号 ${item.lcscCode}`), { durationMs: 2200 })
   }
 
-  const alertCount = items.filter(
+  const alertCount = activeItems.filter(
     (item) => item.quantity < item.safeMin || (item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending')
   ).length
-  const pendingCount = items.filter((item) => item.jlc.syncStatus === 'pending').length
+  const pendingCount = activeItems.filter((item) => item.jlc.syncStatus === 'pending').length
+
+  const accessibleAccounts = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; name: string; username?: string; department: string; initials: string; avatarUrl: string; stashCount?: number; isFriend: boolean }
+    >()
+    for (const f of acceptedFriends) {
+      map.set(f.memberId, {
+        id: f.memberId,
+        name: f.profile.name,
+        username: f.profile.username,
+        department: f.profile.department,
+        initials: f.profile.initials,
+        avatarUrl: f.profile.avatarUrl,
+        stashCount: f.profile.stats.stashPartCount,
+        isFriend: true,
+      })
+    }
+    if (currentMember.isAdmin) {
+      for (const m of members) {
+        if (m.id === currentMember.id || map.has(m.id)) continue
+        map.set(m.id, {
+          id: m.id,
+          name: m.name,
+          username: m.username,
+          department: m.department,
+          initials: m.initials,
+          avatarUrl: m.avatarUrl || '',
+          isFriend: false,
+        })
+      }
+    }
+    return Array.from(map.values())
+  }, [acceptedFriends, currentMember.id, currentMember.isAdmin, members])
+
+  const viewingFriend =
+    !isViewingOwnOnly && ownerFilter !== 'all'
+      ? accessibleAccounts.find((a) => a.id === ownerFilter) ??
+        members.find((m) => m.id === ownerFilter) ??
+        null
+      : null
 
   const ownerFilterLabel =
     ownerFilter === 'all'
-      ? t('All Stashes', '全部账号库存')
-      : ownerFilter === 'mine'
-        ? t(`Mine (${currentMember.name})`, `仅我的 (${currentMember.name})`)
-        : (() => {
-            const m = members.find((x) => x.id === ownerFilter)
-            return m ? `${m.name} (${m.department})` : t('All Stashes', '全部账号库存')
-          })()
+      ? t('All Accessible Stashes', '全部可看库存')
+      : isViewingOwnOnly
+        ? t(`My Stash (${currentMember.name})`, `我的库存 (${currentMember.name})`)
+        : viewingFriend
+          ? `${viewingFriend.name}${viewingFriend.department ? ` (${viewingFriend.department})` : ''}`
+          : t('Friend Stash', '好友库存')
 
-  const filteredItems = items.filter((item) => {
-    const matchOwner =
-      ownerFilter === 'all'
-        ? true
-        : ownerFilter === 'mine'
-          ? item.ownerId === currentMember.id
-          : item.ownerId === ownerFilter
-    const isAlert =
-      item.quantity < item.safeMin || (item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending')
-    const matchStatus =
-      statusFilter === 'all'
-        ? true
-        : statusFilter === 'alert'
-          ? isAlert
-          : item.jlc.syncStatus === 'pending'
+  const sortSelectValue = `${sortKey}:${sortDir}`
+  const sortSelectLabel: Record<string, string> = {
+    'updated:desc': t('Recently Updated', '最近更新 (新→旧)'),
+    'quantity:asc': t('Stock: Low → High', '本地库存 (低→高)'),
+    'quantity:desc': t('Stock: High → Low', '本地库存 (高→低)'),
+    'lcsc:asc': t('LCSC #: A → Z', '料号 C 编号 (升序)'),
+    'lcsc:desc': t('LCSC #: Z → A', '料号 C 编号 (降序)'),
+    'name:asc': t('Part / MPN: A → Z', '器件型号 (A→Z)'),
+    'footprint:asc': t('Package: A → Z', '封装规格 (A→Z)'),
+    'unitPrice:asc': t('Price: Low → High', '单价 (低→高)'),
+    'unitPrice:desc': t('Price: High → Low', '单价 (高→低)'),
+    'jlcStock:desc': t('LCSC Stock: High → Low', 'JLC 库存 (高→低)'),
+    'jlcStock:asc': t('LCSC Stock: Low → High', 'JLC 库存 (低→高)'),
+  }
+
+  const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const matchQuery =
-      !q ||
-      item.lcscCode.toLowerCase().includes(q) ||
-      item.mpn.toLowerCase().includes(q) ||
-      item.name.toLowerCase().includes(q) ||
-      item.footprintName.toLowerCase().includes(q)
-    return matchOwner && matchStatus && matchQuery
-  })
+    const list = activeItems.filter((item) => {
+      const isAlert =
+        item.quantity < item.safeMin || (item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending')
+      const matchStatus =
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'alert'
+            ? isAlert
+            : item.jlc.syncStatus === 'pending'
+      const matchQuery =
+        !q ||
+        item.lcscCode.toLowerCase().includes(q) ||
+        item.mpn.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.footprintName.toLowerCase().includes(q) ||
+        item.ownerName.toLowerCase().includes(q)
+      return matchStatus && matchQuery
+    })
+
+    const dir = sortDir === 'asc' ? 1 : -1
+    const lcscNum = (code: string) => {
+      const m = /^C(\d+)$/i.exec(code.trim())
+      return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER
+    }
+    return [...list].sort((a, b) => {
+      let cmp = 0
+      switch (sortKey) {
+        case 'lcsc': {
+          const na = lcscNum(a.lcscCode)
+          const nb = lcscNum(b.lcscCode)
+          cmp = na !== nb ? na - nb : a.lcscCode.localeCompare(b.lcscCode)
+          break
+        }
+        case 'name':
+          cmp = (a.mpn || a.name).localeCompare(b.mpn || b.name, 'zh-CN')
+          break
+        case 'footprint':
+          cmp = a.footprintName.localeCompare(b.footprintName, 'zh-CN')
+          break
+        case 'quantity':
+          cmp = a.quantity - b.quantity
+          break
+        case 'jlcStock':
+          cmp = (a.jlc.jlcStock ?? 0) - (b.jlc.jlcStock ?? 0)
+          break
+        case 'unitPrice':
+          cmp = (a.jlc.unitPrice ?? 0) - (b.jlc.unitPrice ?? 0)
+          break
+        case 'updated':
+        default:
+          cmp = (a.updatedAt || '').localeCompare(b.updatedAt || '')
+          break
+      }
+      if (cmp === 0) cmp = a.lcscCode.localeCompare(b.lcscCode)
+      return cmp * dir
+    })
+  }, [activeItems, statusFilter, query, sortKey, sortDir])
 
   function handleDownloadTemplate() {
     const header = [
@@ -480,8 +662,101 @@ export function BomInventoryView({
         </div>
       )}
 
+      {viewingFriend && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/35 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-950 dark:bg-blue-950/30 dark:text-blue-100">
+          <div className="flex items-center gap-2">
+            <Users className="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+            <span>
+              {t(
+                `Viewing ${viewingFriend.name}'s stash (read-only · ${activeItems.length} parts)`,
+                `正在查看好友「${viewingFriend.name}」的库存（只读 · 共 ${activeItems.length} 种物料）`
+              )}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => setOwnerFilter('mine')}
+          >
+            {t('Back to My Stash', '返回我的库存')}
+          </Button>
+        </div>
+      )}
+
+      {remoteError && (
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          {remoteError}
+        </div>
+      )}
+
       <Card>
         <CardHeader className="space-y-3 pb-3">
+          {/* Obvious clickable Account / Friend Stash Switcher Chips */}
+          {accessibleAccounts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-1">
+              <span className="mr-1 text-[11px] font-medium text-muted-foreground">
+                {t('Stash:', '切换料库：')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOwnerFilter('mine')}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  isViewingOwnOnly
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'bg-background text-foreground hover:bg-muted'
+                }`}
+              >
+                <Avatar className="size-4 rounded-full">
+                  {currentMember.avatarUrl && (
+                    <AvatarImage src={resolveApiUrl(currentMember.avatarUrl)} alt={currentMember.name} />
+                  )}
+                  <AvatarFallback className="text-[9px]">{currentMember.initials}</AvatarFallback>
+                </Avatar>
+                <span>{t('Mine', '我的库存')}</span>
+                <span className="font-mono text-[10px] opacity-80">({items.length})</span>
+              </button>
+              {accessibleAccounts.map((acc) => {
+                const selected = ownerFilter === acc.id
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => setOwnerFilter(acc.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'bg-background text-foreground hover:bg-muted'
+                    }`}
+                  >
+                    <Avatar className="size-4 rounded-full">
+                      {acc.avatarUrl && (
+                        <AvatarImage src={resolveApiUrl(acc.avatarUrl)} alt={acc.name} />
+                      )}
+                      <AvatarFallback className="text-[9px]">{acc.initials}</AvatarFallback>
+                    </Avatar>
+                    <span>{acc.name}</span>
+                    {acc.stashCount !== undefined && (
+                      <span className="font-mono text-[10px] opacity-80">({acc.stashCount})</span>
+                    )}
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                onClick={() => setOwnerFilter('all')}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  ownerFilter === 'all'
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                }`}
+              >
+                <Users className="size-3" />
+                {t('All Accessible', '全部可看')}
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <CardTitle className="text-base">{t('Parts & Market Quotes', '物料与市场行情')}</CardTitle>
@@ -493,7 +768,7 @@ export function BomInventoryView({
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-56">
+              <div className="relative w-full sm:w-52">
                 <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
                 <Input
                   value={query}
@@ -503,18 +778,47 @@ export function BomInventoryView({
                 />
               </div>
               <Select
+                value={sortSelectValue}
+                onValueChange={(v) => {
+                  if (!v) return
+                  const [k, d] = v.split(':') as [SortKey, SortDir]
+                  setSortKey(k)
+                  setSortDir(d)
+                }}
+              >
+                <SelectTrigger className="w-40" aria-label={t('Sort inventory', '排序方式')}>
+                  <ArrowUpDown className="mr-1 size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">
+                    {sortSelectLabel[sortSelectValue] ?? t('Sort', '排序')}
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="updated:desc">{t('Recently Updated', '最近更新 (新→旧)')}</SelectItem>
+                  <SelectItem value="quantity:asc">{t('Stock: Low → High', '本地库存 (低→高)')}</SelectItem>
+                  <SelectItem value="quantity:desc">{t('Stock: High → Low', '本地库存 (高→低)')}</SelectItem>
+                  <SelectItem value="lcsc:asc">{t('LCSC #: A → Z', '料号 C 编号 (升序)')}</SelectItem>
+                  <SelectItem value="lcsc:desc">{t('LCSC #: Z → A', '料号 C 编号 (降序)')}</SelectItem>
+                  <SelectItem value="name:asc">{t('Part / MPN: A → Z', '器件型号 (A→Z)')}</SelectItem>
+                  <SelectItem value="footprint:asc">{t('Package: A → Z', '封装规格 (A→Z)')}</SelectItem>
+                  <SelectItem value="unitPrice:asc">{t('Price: Low → High', '单价 (低→高)')}</SelectItem>
+                  <SelectItem value="unitPrice:desc">{t('Price: High → Low', '单价 (高→低)')}</SelectItem>
+                  <SelectItem value="jlcStock:desc">{t('LCSC Stock: High → Low', 'JLC 库存 (高→低)')}</SelectItem>
+                  <SelectItem value="jlcStock:asc">{t('LCSC Stock: Low → High', 'JLC 库存 (低→高)')}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select
                 value={ownerFilter}
-                onValueChange={(v) => setOwnerFilter(v ?? 'all')}
+                onValueChange={(v) => setOwnerFilter(v ?? 'mine')}
               >
                 <SelectTrigger className="w-40" aria-label={t('Filter owner', '筛选归属账号')}>
                   <span className="truncate">{ownerFilterLabel}</span>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{t('All Stashes', '全部账号库存')}</SelectItem>
-                  <SelectItem value="mine">{t(`Mine (${currentMember.name})`, `仅我的 (${currentMember.name})`)}</SelectItem>
-                  {members.map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
-                      {m.name} ({m.department})
+                  <SelectItem value="mine">{t(`My Stash (${currentMember.name})`, `我的库存 (${currentMember.name})`)}</SelectItem>
+                  <SelectItem value="all">{t('All Accessible Stashes', '全部可看库存')}</SelectItem>
+                  {accessibleAccounts.map((acc) => (
+                    <SelectItem key={acc.id} value={acc.id}>
+                      {acc.name}{acc.isFriend ? t(' · Friend', ' · 好友') : ''}{acc.department ? ` (${acc.department})` : ''}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -531,7 +835,7 @@ export function BomInventoryView({
                 variant={statusFilter === 'all' ? 'default' : 'outline'}
                 onClick={() => setStatusFilter('all')}
               >
-                {t('All', '全部')} ({items.length})
+                {t('All', '全部')} ({activeItems.length})
               </Button>
               <Button
                 type="button"
@@ -587,7 +891,7 @@ export function BomInventoryView({
             {copyResult && (copyResult.ok ? `Copied ${copyResult.code}` : 'Copy failed')}
           </span>
 
-          {loading && items.length === 0 ? (
+          {isTableLoading && activeItems.length === 0 ? (
             <div className="space-y-2.5 py-2">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <Skeleton key={idx} className="h-12 w-full rounded-lg" />
@@ -722,35 +1026,98 @@ export function BomInventoryView({
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-28">{t('LCSC #', '料号 (JLC)')}</TableHead>
-                      <TableHead className="min-w-[220px] max-w-[300px]">{t('Part / MPN', '器件 / MPN')}</TableHead>
+                      <TableHead className="w-24">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('lcsc')}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                        >
+                          {t('LCSC #', '料号 (JLC)')}
+                          {renderSortIcon('lcsc')}
+                        </button>
+                      </TableHead>
+                      <TableHead className="min-w-[160px] max-w-[260px]">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('name')}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                        >
+                          {t('Part / MPN', '器件 / MPN')}
+                          {renderSortIcon('name')}
+                        </button>
+                      </TableHead>
                       {columnPreset === 'engineering' ? (
                         <>
-                          <TableHead className="w-36">{t('Package', '封装')}</TableHead>
-                          <TableHead className="w-32">{t('Bin / Owner', '仓位 / 归属')}</TableHead>
-                          <TableHead className="w-40 text-right">
+                          <TableHead className="w-24">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('footprint')}
+                              className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                            >
+                              {t('Package', '封装')}
+                              {renderSortIcon('footprint')}
+                            </button>
+                          </TableHead>
+                          <TableHead className="w-28">{t('Bin / Owner', '仓位 / 归属')}</TableHead>
+                          <TableHead className="w-28 text-right">
                             <Tooltip>
-                              <TooltipTrigger render={<span className="cursor-help underline decoration-dotted underline-offset-4" />}>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('quantity')}
+                                    className="ml-auto inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
+                                  />
+                                }
+                              >
                                 {t('Local Stock', '本地库存')}
+                                {renderSortIcon('quantity')}
                               </TooltipTrigger>
                               <TooltipContent>
-                                {t('Current quantity vs. safe minimum threshold', '当前可用库存 / 安全库存预警线')}
+                                {t('Current quantity vs. safe minimum threshold (click to sort)', '当前可用库存 / 安全库存预警线（点击排序）')}
                               </TooltipContent>
                             </Tooltip>
                           </TableHead>
-                          <TableHead className="w-40 text-right">{t('Actions', '操作')}</TableHead>
+                          <TableHead className="w-32 text-right">{t('Actions', '操作')}</TableHead>
                         </>
                       ) : (
                         <>
-                          <TableHead className="w-28 text-right">{t('Local Stock', '本地库存')}</TableHead>
-                          <TableHead className="w-28 text-right">{t('LCSC Stock', 'JLC 库存')}</TableHead>
+                          <TableHead className="w-28 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('quantity')}
+                              className="ml-auto inline-flex items-center gap-1 font-medium hover:text-foreground"
+                            >
+                              {t('Local Stock', '本地库存')}
+                              {renderSortIcon('quantity')}
+                            </button>
+                          </TableHead>
+                          <TableHead className="w-28 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('jlcStock')}
+                              className="ml-auto inline-flex items-center gap-1 font-medium hover:text-foreground"
+                            >
+                              {t('LCSC Stock', 'JLC 库存')}
+                              {renderSortIcon('jlcStock')}
+                            </button>
+                          </TableHead>
                           <TableHead className="w-36 text-right">
                             <Tooltip>
-                              <TooltipTrigger render={<span className="cursor-help underline decoration-dotted underline-offset-4" />}>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSort('unitPrice')}
+                                    className="ml-auto inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
+                                  />
+                                }
+                              >
                                 {t('Unit / MOQ', '单价 / 起售')}
+                                {renderSortIcon('unitPrice')}
                               </TooltipTrigger>
                               <TooltipContent>
-                                {t('MOQ = Minimum Order Quantity (+step increment)', 'MOQ 为最小起订量，括号内为递增步长')}
+                                {t('MOQ = Minimum Order Quantity (+step increment, click to sort)', 'MOQ 为最小起订量，括号内为递增步长（点击排序）')}
                               </TooltipContent>
                             </Tooltip>
                           </TableHead>
@@ -798,7 +1165,7 @@ export function BomInventoryView({
                               )}
                             </button>
                           </TableCell>
-                          <TableCell className="max-w-[300px]">
+                          <TableCell className="max-w-[250px]">
                             <div className="flex items-center gap-2">
                               {item.imageUrl && (
                                 <img
@@ -827,7 +1194,7 @@ export function BomInventoryView({
 
                           {columnPreset === 'engineering' ? (
                             <>
-                              <TableCell className="max-w-[150px]">
+                              <TableCell className="max-w-[108px]">
                                 <Badge variant="outline" className="max-w-full truncate" title={item.footprintName}>
                                   {item.footprintName}
                                 </Badge>

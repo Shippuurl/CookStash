@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Ban,
   Camera,
   Check,
+  Clock,
   ExternalLink,
   Globe,
   Lock,
+  PackageCheck,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -17,6 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -38,8 +42,10 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { apiJson, resolveApiUrl } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
+import { toast } from '@/lib/toast'
 import type {
   FriendshipEntry,
   PublicProfile,
@@ -51,7 +57,10 @@ import type {
 interface FriendsViewProps {
   token: string
   currentMember: StudioMember
+  socialRev?: number
   onMemberSynced?: () => void
+  onSocialChanged?: (acceptedMemberId?: string) => void
+  onOpenFriendStash?: (memberId: string) => void
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -63,12 +72,27 @@ const PLATFORM_LABELS: Record<string, string> = {
   other: 'Link',
 }
 
-export function FriendsView({ token, currentMember, onMemberSynced }: FriendsViewProps) {
+export function FriendsView({
+  token,
+  currentMember,
+  socialRev = 0,
+  onMemberSynced,
+  onSocialChanged,
+  onOpenFriendStash,
+}: FriendsViewProps) {
   const { t } = useI18n()
   const [tab, setTab] = useState('friends')
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
+  const [friendFilter, setFriendFilter] = useState('')
+  const [confirmAction, setConfirmAction] = useState<{
+    memberId: string
+    name: string
+    block: boolean
+  } | null>(null)
+  const discoverSearchRef = useRef<HTMLInputElement>(null)
 
   // Own two-layer profiles
   const [myPublic, setMyPublic] = useState<PublicProfile | null>(null)
@@ -164,7 +188,29 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
     return () => {
       active = false
     }
-  }, [loadAll])
+  }, [loadAll, socialRev])
+
+  async function handleManualRefresh() {
+    setRefreshing(true)
+    try {
+      await loadAll()
+      onSocialChanged?.()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const filteredFriends = useMemo(() => {
+    const q = friendFilter.trim().toLowerCase()
+    if (!q) return friends
+    return friends.filter(
+      (f) =>
+        f.profile.name.toLowerCase().includes(q) ||
+        f.profile.username.toLowerCase().includes(q) ||
+        f.profile.department.toLowerCase().includes(q) ||
+        f.profile.tags.some((tg) => tg.toLowerCase().includes(q))
+    )
+  }, [friends, friendFilter])
 
   async function handleAvatarUpload(file: File | null) {
     if (!file) return
@@ -276,22 +322,27 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
         },
         token
       )
+      const targetName = requestTarget.name
       setRequestTarget(null)
       setRequestNote('')
-      setMsg(
+      const doneMsg =
         res.status === 'accepted'
-          ? t('Mutual request accepted — you are now friends.', '双方互申已自动成为好友。')
-          : t('Friend request sent.', '好友申请已发送。')
-      )
+          ? t(`You and ${targetName} are now friends.`, `与 ${targetName} 互申已自动成为好友。`)
+          : t(`Friend request sent to ${targetName}.`, `已向 ${targetName} 发送好友申请。`)
+      setMsg(doneMsg)
+      toast.success(doneMsg)
       await loadAll()
+      onSocialChanged?.()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(m)
+      toast.error(m)
     } finally {
       setBusyAction('')
     }
   }
 
-  async function handleRespond(memberId: string, decision: 'accept' | 'reject') {
+  async function handleRespond(memberId: string, decision: 'accept' | 'reject', name?: string) {
     setBusyAction(memberId)
     setErr('')
     try {
@@ -304,9 +355,41 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
         },
         token
       )
+      const feedback =
+        decision === 'accept'
+          ? t(`Accepted ${name || 'friend'}'s request.`, `已同意 ${name || '对方'} 的好友申请，点击头像即可查看 TA 的库存。`)
+          : t(`Ignored ${name || 'friend'}'s request.`, `已忽略 ${name || '对方'} 的好友申请。`)
+      setMsg(feedback)
+      toast.success(feedback)
       await loadAll()
+      onSocialChanged?.(decision === 'accept' ? memberId : undefined)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(m)
+      toast.error(m)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function handleCancelOutgoing(memberId: string, name: string) {
+    setBusyAction(memberId)
+    setErr('')
+    try {
+      await apiJson(
+        `/studio/api/social/friends/${encodeURIComponent(memberId)}?block=false`,
+        { method: 'DELETE' },
+        token
+      )
+      const feedback = t(`Cancelled friend request to ${name}.`, `已撤回发给 ${name} 的好友申请。`)
+      setMsg(feedback)
+      toast.info(feedback)
+      await loadAll()
+      onSocialChanged?.()
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(m)
+      toast.error(m)
     } finally {
       setBusyAction('')
     }
@@ -322,14 +405,15 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
         { method: 'DELETE' },
         token
       )
-      setMsg(
-        block
-          ? t('Blocked.', '已拉黑')
-          : t('Friend removed.', '已解除好友')
-      )
+      const feedback = block ? t('Blocked.', '已拉黑') : t('Friend removed.', '已解除好友')
+      setMsg(feedback)
+      toast.info(feedback)
       await loadAll()
+      onSocialChanged?.()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(m)
+      toast.error(m)
     } finally {
       setBusyAction('')
     }
@@ -344,9 +428,13 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
         { method: 'POST' },
         token
       )
+      toast.success(t('Unblocked.', '已解除拉黑'))
       await loadAll()
+      onSocialChanged?.()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(m)
+      toast.error(m)
     } finally {
       setBusyAction('')
     }
@@ -371,21 +459,55 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
   const avatarSrc = myPublic?.avatarUrl ? resolveApiUrl(myPublic.avatarUrl) : ''
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-xl font-semibold tracking-tight">
-          {t('Friends', '好友')}
-        </h1>
-        <div className="flex items-center gap-2">
-          <Badge variant="secondary">
-            <Users className="mr-1 size-3.5" />
-            {t(`${friends.length} Friends`, `${friends.length} 位好友`)}
-          </Badge>
+    <div className="space-y-5">
+      {/* Discord / GitHub style Top Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {t('Friends', '好友')}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'Click any friend avatar to jump straight into their part inventory. Requests sync live.',
+              '点击好友头像可直接查看 TA 的库存；收到申请与对方同意后将实时刷新提醒。'
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           {incoming.length > 0 && (
-            <Badge variant="default">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-amber-500/50 bg-amber-50/70 text-amber-800 hover:bg-amber-100/80 dark:bg-amber-950/35 dark:text-amber-200"
+              onClick={() => setTab('requests')}
+            >
+              <span className="size-2 rounded-full bg-amber-500" />
               {t(`${incoming.length} Incoming`, `${incoming.length} 条新申请`)}
-            </Badge>
+            </Button>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={refreshing}
+            aria-label={t('Refresh friends', '刷新好友列表')}
+            onClick={() => void handleManualRefresh()}
+          >
+            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {t('Refresh', '刷新')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              setTab('discover')
+              window.setTimeout(() => discoverSearchRef.current?.focus(), 60)
+            }}
+          >
+            <UserPlus className="size-3.5" />
+            {t('Add Friend', '添加好友')}
+          </Button>
         </div>
       </div>
 
@@ -395,31 +517,47 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
         </div>
       )}
       {msg && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-700">
-          {msg}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200">
+          <span>{msg}</span>
+          <button
+            type="button"
+            aria-label={t('Dismiss notice', '关闭提示')}
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => setMsg('')}
+          >
+            <X className="size-3.5" />
+          </button>
         </div>
       )}
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
         <TabsList>
-          <TabsTrigger value="friends">
-            {t(`Friends (${friends.length})`, `好友 (${friends.length})`)}
+          <TabsTrigger value="friends" className="gap-1.5">
+            {t('All Friends', '全部好友')}
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px] tabular-nums">
+              {friends.length}
+            </Badge>
           </TabsTrigger>
-          <TabsTrigger value="requests">
-            {t(
-              `Requests (${incoming.length + outgoing.length})`,
-              `申请 (${incoming.length + outgoing.length})`
+          <TabsTrigger value="requests" className="gap-1.5">
+            {t('Pending', '待处理申请')}
+            {(incoming.length > 0 || outgoing.length > 0) && (
+              <Badge
+                variant={incoming.length > 0 ? 'destructive' : 'secondary'}
+                className="px-1.5 py-0 text-[10px] tabular-nums"
+              >
+                {incoming.length + outgoing.length}
+              </Badge>
             )}
           </TabsTrigger>
           <TabsTrigger value="discover">
-            {t('Discover', '发现')}
+            {t('Discover & Add', '发现与添加')}
           </TabsTrigger>
           <TabsTrigger value="profiles">
-            {t('My Card', '名片')}
+            {t('My Card', '我的名片')}
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Accepted Friends */}
+        {/* Tab 1: Accepted Friends (Discord / GitHub compact row list with clickable avatar -> inventory) */}
         <TabsContent value="friends" className="space-y-4">
           {loading ? (
             <div className="text-sm text-muted-foreground">{t('Loading…', '加载中…')}</div>
@@ -431,95 +569,192 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
                   <p className="text-sm font-medium">{t('No friends yet', '暂无双向好友')}</p>
                   <p className="text-xs text-muted-foreground">
                     {t(
-                      'Find hardware makers in Discover or PCB Plaza and send a friend request.',
-                      '前往「发现料理人」或「PCB 广场」添加好友，互认后即可实时查看对方交易栏。'
+                      'Add hardware makers in Discover to browse each other’s BOM stash and unlock trade cards.',
+                      '前往「发现与添加」或「PCB 广场」添加好友，互认后点击头像即可直接查看对方库存与交易栏。'
                     )}
                   </p>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => setTab('discover')}>
+                <Button size="sm" onClick={() => setTab('discover')}>
                   <UserPlus className="size-4" />
-                  {t('Discover Makers', '去发现料理人')}
+                  {t('Find Makers', '去发现与添加')}
                 </Button>
               </CardContent>
             </Card>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              {friends.map((entry) => (
-                <Card key={entry.id}>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <Avatar className="size-11 rounded-xl">
-                          {entry.profile.avatarUrl && (
-                            <AvatarImage
-                              src={resolveApiUrl(entry.profile.avatarUrl)}
-                              alt={entry.profile.name}
-                            />
-                          )}
-                          <AvatarFallback className="rounded-xl">
-                            {entry.profile.initials}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div>
-                          <CardTitle className="text-base">{entry.profile.name}</CardTitle>
-                          <CardDescription className="text-xs">
-                            @{entry.profile.username}
-                            {entry.profile.department ? ` · ${entry.profile.department}` : ''}
-                          </CardDescription>
+            <Card>
+              <CardHeader className="flex flex-col gap-2 border-b pb-3 sm:flex-row sm:items-center sm:justify-between">
+                <CardDescription className="text-xs">
+                  {t(
+                    `${filteredFriends.length} friend(s) · click any avatar to view their BOM stash`,
+                    `共 ${filteredFriends.length} 位好友 · 点击头像即可直接进入 TA 的库存`
+                  )}
+                </CardDescription>
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
+                  <Input
+                    className="h-8 pl-8 text-xs"
+                    value={friendFilter}
+                    onChange={(e) => setFriendFilter(e.target.value)}
+                    placeholder={t('Filter friends by name or @handle…', '按昵称、@账号或标签筛选…')}
+                  />
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y p-0">
+                {filteredFriends.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-muted-foreground">
+                    {t('No matching friends.', '没有匹配的好友。')}
+                  </p>
+                ) : (
+                  filteredFriends.map((entry) => {
+                    const stashCnt = entry.profile.stats.stashPartCount ?? 0
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-label={t(
+                                    `View ${entry.profile.name}'s inventory`,
+                                    `查看 ${entry.profile.name} 的库存`
+                                  )}
+                                  onClick={() => onOpenFriendStash?.(entry.memberId)}
+                                  className="group relative shrink-0 rounded-xl focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                                />
+                              }
+                            >
+                              <Avatar className="size-11 rounded-xl ring-1 ring-border transition-all group-hover:scale-[1.03] group-hover:ring-2 group-hover:ring-primary">
+                                {entry.profile.avatarUrl && (
+                                  <AvatarImage
+                                    src={resolveApiUrl(entry.profile.avatarUrl)}
+                                    alt={entry.profile.name}
+                                  />
+                                )}
+                                <AvatarFallback className="rounded-xl text-sm font-semibold">
+                                  {entry.profile.initials}
+                                </AvatarFallback>
+                              </Avatar>
+                              <span
+                                className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-background bg-emerald-500"
+                                aria-hidden="true"
+                              />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {t(
+                                `Click to inspect ${entry.profile.name}'s inventory (${stashCnt} parts)`,
+                                `点击查看 ${entry.profile.name} 的库存（${stashCnt} 种物料）`
+                              )}
+                            </TooltipContent>
+                          </Tooltip>
+
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onOpenFriendStash?.(entry.memberId)}
+                                className="truncate text-sm font-semibold hover:text-primary hover:underline"
+                              >
+                                {entry.profile.name}
+                              </button>
+                              <span className="font-mono text-xs text-muted-foreground">
+                                @{entry.profile.username}
+                              </span>
+                              {entry.profile.department && (
+                                <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                                  {entry.profile.department}
+                                </Badge>
+                              )}
+                              <Badge
+                                variant="secondary"
+                                className="cursor-pointer gap-1 px-1.5 py-0 font-mono text-[10px] hover:bg-primary/15"
+                                onClick={() => onOpenFriendStash?.(entry.memberId)}
+                              >
+                                <PackageCheck className="size-3" />
+                                {t(`${stashCnt} parts`, `库存 ${stashCnt} 种`)}
+                              </Badge>
+                            </div>
+                            {entry.profile.bio && (
+                              <p className="line-clamp-1 text-xs text-muted-foreground">
+                                {entry.profile.bio}
+                              </p>
+                            )}
+                            {entry.profile.tags.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {entry.profile.tags.slice(0, 5).map((tg) => (
+                                  <Badge key={tg} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                                    {tg}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="default"
+                            onClick={() => onOpenFriendStash?.(entry.memberId)}
+                          >
+                            <PackageCheck className="size-3.5" />
+                            {t('View Stash', '看TA库存')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => void openTradeCard(entry.profile)}
+                          >
+                            <Unlock className="size-3.5" />
+                            {t('Trade Card', '交易名片')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t(`Remove friend ${entry.profile.name}`, `解除好友 ${entry.profile.name}`)}
+                            title={t('Unfriend', '解除好友')}
+                            disabled={busyAction === entry.memberId}
+                            onClick={() =>
+                              setConfirmAction({
+                                memberId: entry.memberId,
+                                name: entry.profile.name,
+                                block: false,
+                              })
+                            }
+                          >
+                            <UserMinus className="size-3.5 text-muted-foreground" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            className="text-destructive/80 hover:text-destructive"
+                            aria-label={t(`Block ${entry.profile.name}`, `拉黑 ${entry.profile.name}`)}
+                            title={t('Block', '拉黑')}
+                            disabled={busyAction === entry.memberId}
+                            onClick={() =>
+                              setConfirmAction({
+                                memberId: entry.memberId,
+                                name: entry.profile.name,
+                                block: true,
+                              })
+                            }
+                          >
+                            <Ban className="size-3.5" />
+                          </Button>
                         </div>
                       </div>
-                      <Badge variant="secondary" className="gap-1 text-[11px]">
-                        <UserCheck className="size-3" />
-                        {t('Friend', '互为好友')}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-xs">
-                    {entry.profile.bio && (
-                      <p className="text-muted-foreground">{entry.profile.bio}</p>
-                    )}
-                    {entry.profile.tags.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {entry.profile.tags.map((tg) => (
-                          <Badge key={tg} variant="outline" className="text-[10px] font-normal">
-                            {tg}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() => void openTradeCard(entry.profile)}
-                      >
-                        <Unlock className="size-3.5" />
-                        {t('View Trade Profile', '查看交易信息栏')}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busyAction === entry.memberId}
-                        onClick={() => void handleRemoveOrBlock(entry.memberId, false)}
-                      >
-                        <UserMinus className="size-3.5" />
-                        {t('Unfriend', '解除好友')}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="text-destructive hover:text-destructive"
-                        disabled={busyAction === entry.memberId}
-                        onClick={() => void handleRemoveOrBlock(entry.memberId, true)}
-                      >
-                        <Ban className="size-3.5" />
-                        {t('Block', '拉黑')}
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
+                    )
+                  })
+                )}
+              </CardContent>
+            </Card>
           )}
 
           {blocked.length > 0 && (
@@ -551,46 +786,67 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
           )}
         </TabsContent>
 
-        {/* Tab 2: Pending Requests */}
+        {/* Tab 2: Pending Requests (Discord-style Incoming + Outgoing with Withdraw) */}
         <TabsContent value="requests" className="grid gap-4 md:grid-cols-2">
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">
-                {t(`Incoming Requests (${incoming.length})`, `收到的好友申请 (${incoming.length})`)}
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center justify-between text-base">
+                <span>{t('Incoming Requests', '收到的好友申请')}</span>
+                <Badge variant={incoming.length > 0 ? 'destructive' : 'secondary'}>
+                  {incoming.length}
+                </Badge>
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-3">
+            <CardContent className="space-y-2.5">
               {incoming.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('No pending incoming requests.', '暂无待处理的收件申请。')}
-                </p>
+                <div className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
+                  <UserCheck className="size-6 opacity-40" />
+                  <span>{t('All caught up! No pending incoming requests.', '暂无待处理的收件申请。')}</span>
+                </div>
               ) : (
                 incoming.map((req) => (
-                  <div key={req.id} className="space-y-2 rounded-lg border p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">
-                        {req.profile.name} (@{req.profile.username})
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">{req.updatedAt}</span>
+                  <div
+                    key={req.id}
+                    className="flex items-start justify-between gap-3 rounded-lg border bg-card p-3 text-xs"
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <Avatar className="size-9 shrink-0 rounded-lg">
+                        {req.profile.avatarUrl && (
+                          <AvatarImage src={resolveApiUrl(req.profile.avatarUrl)} alt={req.profile.name} />
+                        )}
+                        <AvatarFallback className="rounded-lg">{req.profile.initials}</AvatarFallback>
+                      </Avatar>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold">{req.profile.name}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            @{req.profile.username}
+                          </span>
+                        </div>
+                        {req.note && <p className="text-muted-foreground">{req.note}</p>}
+                        <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                          <Clock className="size-3" />
+                          <span>{req.updatedAt}</span>
+                        </div>
+                      </div>
                     </div>
-                    {req.note && <p className="text-muted-foreground">{req.note}</p>}
-                    <div className="flex gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <Button
                         size="xs"
                         disabled={busyAction === req.memberId}
-                        onClick={() => void handleRespond(req.memberId, 'accept')}
+                        onClick={() => void handleRespond(req.memberId, 'accept', req.profile.name)}
                       >
                         <Check className="size-3.5" />
-                        {t('Accept', '同意互加')}
+                        {t('Accept', '同意')}
                       </Button>
                       <Button
                         size="xs"
                         variant="outline"
                         disabled={busyAction === req.memberId}
-                        onClick={() => void handleRespond(req.memberId, 'reject')}
+                        onClick={() => void handleRespond(req.memberId, 'reject', req.profile.name)}
                       >
                         <X className="size-3.5" />
-                        {t('Decline', '拒绝')}
+                        {t('Ignore', '忽略')}
                       </Button>
                     </div>
                   </div>
@@ -600,26 +856,58 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
           </Card>
 
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">
-                {t(`Sent Requests (${outgoing.length})`, `发出的申请 (${outgoing.length})`)}
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center justify-between text-base">
+                <span>{t('Sent Requests', '发出的申请')}</span>
+                <Badge variant="secondary">{outgoing.length}</Badge>
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-3">
+            <CardContent className="space-y-2.5">
               {outgoing.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('No outgoing requests.', '暂无等待对方通过的申请。')}
-                </p>
+                <div className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
+                  <UserPlus className="size-6 opacity-40" />
+                  <span>{t('No outgoing requests waiting for approval.', '暂无等待对方通过的申请。')}</span>
+                </div>
               ) : (
                 outgoing.map((req) => (
-                  <div key={req.id} className="flex items-center justify-between rounded-lg border p-3 text-xs">
-                    <div>
-                      <div className="font-medium">
-                        {req.profile.name} (@{req.profile.username})
+                  <div
+                    key={req.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border p-3 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Avatar className="size-9 shrink-0 rounded-lg">
+                        {req.profile.avatarUrl && (
+                          <AvatarImage src={resolveApiUrl(req.profile.avatarUrl)} alt={req.profile.name} />
+                        )}
+                        <AvatarFallback className="rounded-lg">{req.profile.initials}</AvatarFallback>
+                      </Avatar>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold">{req.profile.name}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            @{req.profile.username}
+                          </span>
+                        </div>
+                        {req.note && (
+                          <div className="truncate text-muted-foreground">{req.note}</div>
+                        )}
                       </div>
-                      {req.note && <div className="text-muted-foreground">{req.note}</div>}
                     </div>
-                    <Badge variant="outline">{t('Pending', '待确认')}</Badge>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Badge variant="outline" className="text-[10px]">
+                        {t('Pending', '待确认')}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-destructive"
+                        disabled={busyAction === req.memberId}
+                        onClick={() => void handleCancelOutgoing(req.memberId, req.profile.name)}
+                      >
+                        {t('Cancel', '撤回')}
+                      </Button>
+                    </div>
                   </div>
                 ))
               )}
@@ -627,122 +915,191 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
           </Card>
         </TabsContent>
 
-        {/* Tab 3: Discover Makers */}
+        {/* Tab 3: Discover & Add Makers (Clean GitHub/Discord directory without zero-stat clutter) */}
         <TabsContent value="discover" className="space-y-4">
           <div className="flex max-w-md items-center gap-2">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
               <Input
+                ref={discoverSearchRef}
                 className="pl-8"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder={t('Search makers by name, bio, or tags…', '按昵称、简介或领域标签搜索料理人…')}
+                placeholder={t('Search by name, @username, bio, or tags…', '按昵称、@用户名、简介或标签搜索…')}
               />
             </div>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {directory.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {t('No other makers found on this node.', '当前节点暂无其他成员。')}
-              </p>
-            ) : (
-              directory.map((u) => (
-                <Card key={u.memberId}>
-                  <CardHeader className="pb-2">
-                    <div className="flex items-center gap-3">
-                      <Avatar className="size-10 rounded-xl">
-                        {u.avatarUrl && (
-                          <AvatarImage src={resolveApiUrl(u.avatarUrl)} alt={u.name} />
+          <Card>
+            <CardContent className="divide-y p-0">
+              {directory.length === 0 ? (
+                <p className="py-10 text-center text-xs text-muted-foreground">
+                  {t('No other makers found on this node.', '当前节点暂无其他匹配成员。')}
+                </p>
+              ) : (
+                directory.map((u) => {
+                  const stashCnt = u.stats.stashPartCount ?? 0
+                  const isFriend = u.friendshipStatus === 'accepted'
+                  const statPills = [
+                    stashCnt > 0 ? t(`${stashCnt} parts`, `库存 ${stashCnt} 种`) : null,
+                    u.stats.originalPcbCount > 0 ? t(`${u.stats.originalPcbCount} PCBs`, `原创 ${u.stats.originalPcbCount}`) : null,
+                    u.stats.curatedPcbCount > 0 ? t(`${u.stats.curatedPcbCount} curated`, `整理 ${u.stats.curatedPcbCount}`) : null,
+                    u.stats.fulfilledDealsCount > 0 ? t(`${u.stats.fulfilledDealsCount} deals`, `履约 ${u.stats.fulfilledDealsCount}`) : null,
+                  ].filter(Boolean) as string[]
+
+                  return (
+                    <div
+                      key={u.memberId}
+                      className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-muted/20 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        {isFriend ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-label={t(`View ${u.name}'s inventory`, `查看 ${u.name} 的库存`)}
+                                  onClick={() => onOpenFriendStash?.(u.memberId)}
+                                  className="group relative shrink-0 rounded-xl focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                                />
+                              }
+                            >
+                              <Avatar className="size-10 rounded-xl ring-1 ring-border transition-all group-hover:ring-2 group-hover:ring-primary">
+                                {u.avatarUrl && <AvatarImage src={resolveApiUrl(u.avatarUrl)} alt={u.name} />}
+                                <AvatarFallback className="rounded-xl">{u.initials}</AvatarFallback>
+                              </Avatar>
+                              <span
+                                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-background bg-emerald-500"
+                                aria-hidden="true"
+                              />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {t(`Click to view ${u.name}'s inventory`, `点击查看 ${u.name} 的库存`)}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <Avatar className="size-10 shrink-0 rounded-xl ring-1 ring-border/60">
+                            {u.avatarUrl && <AvatarImage src={resolveApiUrl(u.avatarUrl)} alt={u.name} />}
+                            <AvatarFallback className="rounded-xl">{u.initials}</AvatarFallback>
+                          </Avatar>
                         )}
-                        <AvatarFallback className="rounded-xl">{u.initials}</AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0">
-                        <CardTitle className="truncate text-sm">{u.name}</CardTitle>
-                        <CardDescription className="truncate text-xs">
-                          @{u.username}
-                          {u.department ? ` · ${u.department}` : ''}
-                        </CardDescription>
+
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-semibold">{u.name}</span>
+                            <span className="font-mono text-xs text-muted-foreground">@{u.username}</span>
+                            {u.department && (
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                                {u.department}
+                              </Badge>
+                            )}
+                            {statPills.map((pill) => (
+                              <Badge key={pill} variant="secondary" className="px-1.5 py-0 font-mono text-[10px] font-normal">
+                                {pill}
+                              </Badge>
+                            ))}
+                          </div>
+                          {u.bio && (
+                            <p className="line-clamp-1 text-xs text-muted-foreground">{u.bio}</p>
+                          )}
+                          {(u.tags.length > 0 || u.socialLinks.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {u.tags.slice(0, 4).map((tg) => (
+                                <Badge key={tg} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                                  {tg}
+                                </Badge>
+                              ))}
+                              {u.socialLinks.map((lk, idx) => (
+                                <a
+                                  key={`${lk.url}-${idx}`}
+                                  href={lk.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+                                >
+                                  {PLATFORM_LABELS[lk.platform] ?? lk.platform}
+                                  <ExternalLink className="size-2.5" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-xs">
-                    <p className="line-clamp-2 text-muted-foreground">
-                      {u.bio || t('No public bio yet.', '暂未填写个人简介。')}
-                    </p>
-                    {u.tags.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {u.tags.map((tg) => (
-                          <Badge key={tg} variant="outline" className="text-[10px] font-normal">
-                            {tg}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex gap-3 text-[11px] text-muted-foreground">
-                      <span>
-                        {t('Original', '原创')} {u.stats.originalPcbCount}
-                      </span>
-                      <span>
-                        {t('Curated', '整理')} {u.stats.curatedPcbCount}
-                      </span>
-                      <span>
-                        {t('Deals', '履约')} {u.stats.fulfilledDealsCount}
-                      </span>
-                    </div>
-                    {u.socialLinks.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {u.socialLinks.map((lk, idx) => (
-                          <a
-                            key={`${lk.url}-${idx}`}
-                            href={lk.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {isFriend ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              onClick={() => onOpenFriendStash?.(u.memberId)}
+                            >
+                              <PackageCheck className="size-3.5" />
+                              {t('View Stash', '看TA库存')}
+                            </Button>
+                            <Button size="xs" variant="outline" onClick={() => void openTradeCard(u)}>
+                              <Unlock className="size-3.5" />
+                              {t('Trade Card', '交易名片')}
+                            </Button>
+                          </>
+                        ) : u.friendshipStatus === 'pending_sent' ? (
+                          <>
+                            <Badge variant="outline" className="text-[11px]">
+                              {t('Request Sent', '已申请')}
+                            </Badge>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="text-muted-foreground hover:text-destructive"
+                              disabled={busyAction === u.memberId}
+                              onClick={() => void handleCancelOutgoing(u.memberId, u.name)}
+                            >
+                              {t('Cancel', '撤回')}
+                            </Button>
+                          </>
+                        ) : u.friendshipStatus === 'pending_received' ? (
+                          <>
+                            <Button
+                              size="xs"
+                              disabled={busyAction === u.memberId}
+                              onClick={() => void handleRespond(u.memberId, 'accept', u.name)}
+                            >
+                              <Check className="size-3.5" />
+                              {t('Accept', '同意')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={busyAction === u.memberId}
+                              onClick={() => void handleRespond(u.memberId, 'reject', u.name)}
+                            >
+                              <X className="size-3.5" />
+                              {t('Ignore', '忽略')}
+                            </Button>
+                          </>
+                        ) : u.friendshipStatus === 'blocked_by_me' || u.friendshipStatus === 'blocked_by_them' ? (
+                          <Badge variant="destructive">{t('Unavailable', '不可添加')}</Badge>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              setRequestTarget(u)
+                              setRequestNote('')
+                            }}
                           >
-                            {PLATFORM_LABELS[lk.platform] ?? lk.platform}
-                            <ExternalLink className="size-2.5" />
-                          </a>
-                        ))}
+                            <UserPlus className="size-3.5" />
+                            {t('Add Friend', '申请加好友')}
+                          </Button>
+                        )}
                       </div>
-                    )}
-                    <div className="flex items-center gap-2 pt-1">
-                      {u.friendshipStatus === 'accepted' ? (
-                        <Button size="xs" variant="secondary" onClick={() => void openTradeCard(u)}>
-                          <Unlock className="size-3.5" />
-                          {t('Trade Profile', '查看交易栏')}
-                        </Button>
-                      ) : u.friendshipStatus === 'pending_sent' ? (
-                        <Badge variant="outline">{t('Request Sent', '已申请')}</Badge>
-                      ) : u.friendshipStatus === 'pending_received' ? (
-                        <Button
-                          size="xs"
-                          onClick={() => void handleRespond(u.memberId, 'accept')}
-                        >
-                          <Check className="size-3.5" />
-                          {t('Accept Request', '同意申请')}
-                        </Button>
-                      ) : u.friendshipStatus === 'blocked_by_me' || u.friendshipStatus === 'blocked_by_them' ? (
-                        <Badge variant="destructive">{t('Unavailable', '不可添加')}</Badge>
-                      ) : (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => {
-                            setRequestTarget(u)
-                            setRequestNote('')
-                          }}
-                        >
-                          <UserPlus className="size-3.5" />
-                          {t('Add Friend', '申请加好友')}
-                        </Button>
-                      )}
                     </div>
-                  </CardContent>
-                </Card>
-              ))
-            )}
-          </div>
+                  )
+                })
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {/* Tab 4: Own Two-Layer Profile Editor */}
@@ -1076,6 +1433,37 @@ export function FriendsView({ token, currentMember, onMemberSynced }: FriendsVie
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(v) => {
+          if (!v) setConfirmAction(null)
+        }}
+        title={
+          confirmAction?.block
+            ? t(`Block ${confirmAction.name}?`, `确定拉黑「${confirmAction.name}」？`)
+            : t(`Unfriend ${confirmAction?.name}?`, `确定解除与「${confirmAction?.name}」的好友关系？`)
+        }
+        description={
+          confirmAction?.block
+            ? t(
+                'Blocking immediately revokes access to your inventory and trade card and prevents new friend requests.',
+                '拉黑后将立即撤销对方查看你库存与交易名片的权限，并阻止其再次申请加好友。'
+              )
+            : t(
+                'You will no longer be able to browse each other’s inventory or trade card until re-added.',
+                '解除后双方将无法查看彼此的库存与交易名片（24 小时冷却期后可重新申请）。'
+              )
+        }
+        confirmLabel={confirmAction?.block ? t('Block', '确认拉黑') : t('Unfriend', '确认解除')}
+        destructive
+        onConfirm={async () => {
+          if (!confirmAction) return
+          const target = confirmAction
+          setConfirmAction(null)
+          await handleRemoveOrBlock(target.memberId, target.block)
+        }}
+      />
     </div>
   )
 }

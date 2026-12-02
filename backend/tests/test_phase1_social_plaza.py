@@ -517,6 +517,72 @@ class TestPhase1SocialAndPlaza(unittest.TestCase):
         self.assertEqual(r_xlsx.json()["totalLines"], 1)
         self.assertEqual(r_xlsx.json()["items"][0]["qtyPerBoard"], 4)
 
+    def test_07_friend_stash_access_and_cancel_outgoing_request(self) -> None:
+        # Register two non-admin users to test strict friend-gated BOM viewing
+        ta, mem_a = self._register("maker_u1", name="Maker U1")
+        tb, mem_b = self._register("maker_u2", name="Maker U2")
+        uid_a, uid_b = mem_a["id"], mem_b["id"]
+        ha = {"Authorization": f"Bearer {ta}"}
+        hb = {"Authorization": f"Bearer {tb}"}
+
+        # Add a part to Maker U2's stash
+        add = self.client.post(
+            "/studio/api/bom/item",
+            headers=hb,
+            json={
+                "lcscCode": "C25804",
+                "mpn": "0603WAF1002T5E",
+                "name": "10k 0603",
+                "footprintName": "0603",
+                "quantity": 42,
+                "safeMin": 5,
+            },
+        )
+        self.assertEqual(add.status_code, 200, add.text)
+
+        # Before friendship: U1 cannot inspect U2's BOM
+        denied = self.client.get(f"/studio/api/bom?owner_id={uid_b}", headers=ha)
+        self.assertEqual(denied.status_code, 403)
+
+        # U1 sends request, then withdraws it cleanly (no 24h cooldown)
+        req1 = self.client.post(
+            "/studio/api/social/friends/request",
+            headers=ha,
+            json={"targetMemberId": uid_b, "note": "hi"},
+        )
+        self.assertEqual(req1.status_code, 200)
+        cancel = self.client.delete(f"/studio/api/social/friends/{uid_b}", headers=ha)
+        self.assertEqual(cancel.status_code, 200, cancel.text)
+        self.assertTrue(cancel.json().get("cancelled"))
+
+        # Re-request succeeds immediately without cooldown, then U2 accepts
+        req2 = self.client.post(
+            "/studio/api/social/friends/request",
+            headers=ha,
+            json={"targetMemberId": uid_b, "note": "hi again"},
+        )
+        self.assertEqual(req2.status_code, 200, req2.text)
+        acc = self.client.post(
+            f"/studio/api/social/friends/{uid_a}/respond",
+            headers=hb,
+            json={"decision": "accept"},
+        )
+        self.assertEqual(acc.status_code, 200)
+
+        # Now U1 sees U2's stashPartCount == 1 in /friends and can read U2's BOM & owner_id=all
+        fr = self.client.get("/studio/api/social/friends", headers=ha).json()
+        self.assertEqual(len(fr["friends"]), 1)
+        self.assertEqual(fr["friends"][0]["profile"]["stats"]["stashPartCount"], 1)
+
+        allowed = self.client.get(f"/studio/api/bom?owner_id={uid_b}", headers=ha)
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertEqual(len(allowed.json()), 1)
+        self.assertEqual(allowed.json()[0]["lcscCode"], "C25804")
+
+        all_bom = self.client.get("/studio/api/bom?owner_id=all", headers=ha)
+        self.assertEqual(all_bom.status_code, 200)
+        self.assertTrue(any(x["ownerId"] == uid_b for x in all_bom.json()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -195,7 +195,7 @@ export function CommandPalette({
         className="notranslate top-[18%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-lg"
       >
         <DialogTitle className="sr-only">{t('Command Palette', '全局命令面板')}</DialogTitle>
-        <div className="flex items-center border-b px-3">
+        <div className="flex items-center gap-1.5 border-b pr-11 pl-3">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <Input
             ref={inputRef}

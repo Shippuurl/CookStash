@@ -101,6 +101,7 @@ class PublicProfileStats(BaseModel):
     originalPcbCount: int = 0
     curatedPcbCount: int = 0
     fulfilledDealsCount: int = 0
+    stashPartCount: int = 0
 
 
 class PublicProfileOut(BaseModel):
@@ -258,6 +259,10 @@ def build_public_profile(conn, target_id: str, viewer_id: str | None = None) -> 
         """,
         (target_id, target_id),
     ).fetchone()[0]
+    stash_cnt = conn.execute(
+        "SELECT COUNT(*) FROM bom_items WHERE owner_id = ?",
+        (target_id,),
+    ).fetchone()[0]
 
     avatar_img_id = (row["avatar_image_id"] or "").strip() if row["avatar_image_id"] else ""
     avatar_url = f"/studio/api/media/{avatar_img_id}" if avatar_img_id else (row["avatar_url"] or "")
@@ -300,6 +305,7 @@ def build_public_profile(conn, target_id: str, viewer_id: str | None = None) -> 
             originalPcbCount=int(orig_cnt or 0),
             curatedPcbCount=int(cur_cnt or 0),
             fulfilledDealsCount=int(deal_cnt or 0),
+            stashPartCount=int(stash_cnt or 0),
         ),
         friendshipStatus=rel,  # type: ignore[arg-type]
         canViewTradeProfile=can_trade,
@@ -801,6 +807,12 @@ def remove_or_block_friend(
 
         if not row or row["status"] not in ("accepted", "pending"):
             raise HTTPException(status_code=404, detail="当前并非好友关系")
+
+        # Withdrawing own outgoing pending request: clean delete without 24h cooldown
+        if row["status"] == "pending" and row["requester_id"] == uid:
+            conn.execute("DELETE FROM friendships WHERE id = ?", (row["id"],))
+            conn.commit()
+            return {"ok": True, "status": "none", "cancelled": True}
 
         conn.execute(
             """

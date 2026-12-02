@@ -32,6 +32,7 @@ export interface PublicProfile {
     originalPcbCount: number
     curatedPcbCount: number
     fulfilledDealsCount: number
+    stashPartCount?: number
   }
   friendshipStatus:
     | 'self'
@@ -64,6 +65,18 @@ export interface FriendshipEntry {
   note: string
   updatedAt: string
   profile: PublicProfile
+}
+
+export interface SocialNoticeItem {
+  id: string
+  kind: 'incoming_request' | 'request_accepted'
+  memberId: string
+  name: string
+  username: string
+  initials: string
+  avatarUrl: string
+  note?: string
+  timestamp: string
 }
 
 export interface PcbListingBomItem {
