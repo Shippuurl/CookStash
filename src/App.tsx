@@ -964,6 +964,27 @@ export function App() {
     setProcurementItems((prev) => prev.filter((p) => p.id !== id))
   }
 
+  async function handleBatchDeleteProcurement(ids: string[]) {
+    if (!token) return { deletedIds: [], deletedCount: 0, skippedReceivedCount: 0 }
+    const result = await apiJson<{
+      ok: boolean
+      deletedIds: string[]
+      deletedCount: number
+      skippedReceivedCount: number
+    }>(
+      '/studio/api/procurement/batch-delete',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      },
+      token
+    )
+    const deletedSet = new Set(result.deletedIds)
+    setProcurementItems((prev) => prev.filter((p) => !deletedSet.has(p.id)))
+    return result
+  }
+
   const handleFetchPriceHistory = useCallback(async (lcscCode: string): Promise<PriceHistoryPoint[]> => {
     if (!token) return []
     return apiJson<PriceHistoryPoint[]>(
@@ -1185,6 +1206,7 @@ export function App() {
                 onReceive={handleReceive}
                 onUpdateItem={handleUpdateProcurement}
                 onDeleteItem={handleDeleteProcurement}
+                onBatchDeleteItems={handleBatchDeleteProcurement}
               />
             )}
             {activeSection === 'market' && (

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -27,14 +27,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { EnhancedDataTable, type EnhancedColumnDef } from '@/components/ui/enhanced-data-table'
 import { CookStashMotionCanvas, type MotionSceneKind } from '@/components/webgl/motion-scenes'
 import { copyText } from '@/lib/copy-text'
 import { useI18n } from '@/lib/i18n'
@@ -131,6 +124,92 @@ export function OverviewView({
   })
 
   const myItemsCount = bomItems.filter((i) => i.ownerId === currentMember.id).length
+
+  const uploadBatchColumns = useMemo<EnhancedColumnDef<BomUploadBatch>[]>(
+    () => [
+      {
+        id: 'ownerName',
+        size: 110,
+        minSize: 80,
+        maxSize: 200,
+        meta: {
+          label: t('Owner', '上传人'),
+          cellClassName: 'font-medium',
+        },
+        header: () => <span className="truncate">{t('Owner', '上传人')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.ownerName}>
+            {row.original.ownerName}
+          </span>
+        ),
+      },
+      {
+        id: 'fileName',
+        size: 200,
+        minSize: 120,
+        maxSize: 380,
+        enableHiding: false,
+        meta: {
+          label: t('File', '文件名'),
+          cellClassName: 'font-mono text-xs',
+        },
+        header: () => <span className="truncate">{t('File', '文件名')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.fileName}>
+            {row.original.fileName}
+          </span>
+        ),
+      },
+      {
+        id: 'boardName',
+        size: 150,
+        minSize: 100,
+        maxSize: 300,
+        meta: {
+          label: t('Board', '关联板卡'),
+        },
+        header: () => <span className="truncate">{t('Board', '关联板卡')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.boardName}>
+            {row.original.boardName}
+          </span>
+        ),
+      },
+      {
+        id: 'matchedCount',
+        size: 98,
+        minSize: 78,
+        maxSize: 160,
+        meta: {
+          label: t('Matched', '匹配料号'),
+          align: 'right',
+          cellClassName: 'tabular-nums',
+        },
+        header: () => <span className="truncate">{t('Matched', '匹配料号')}</span>,
+        cell: ({ row }) => (
+          <span>
+            {row.original.matchedCount}/{row.original.itemCount}
+          </span>
+        ),
+      },
+      {
+        id: 'status',
+        size: 98,
+        minSize: 78,
+        maxSize: 160,
+        meta: {
+          label: t('Status', '状态'),
+        },
+        header: () => <span className="truncate">{t('Status', '状态')}</span>,
+        cell: ({ row }) => (
+          <Badge variant={row.original.status === '已入库' ? 'secondary' : 'outline'}>
+            {row.original.status === '已入库' ? t('Stocked', '已入库') : t('Review', '待校对')}
+          </Badge>
+        ),
+      },
+    ],
+    [t]
+  )
   const lowOrOosItems = bomItems.filter(
     (i) => i.quantity < i.safeMin || (i.jlc.jlcStock === 0 && i.jlc.syncStatus !== 'pending')
   )
@@ -578,45 +657,12 @@ export function OverviewView({
                 {t('No BOM files imported yet.', '暂无 BOM 上传记录，可前往库存页导入立创订单或补料表。')}
               </div>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('Owner', '上传人')}</TableHead>
-                    <TableHead>{t('File', '文件名')}</TableHead>
-                    <TableHead>{t('Board', '关联板卡')}</TableHead>
-                    <TableHead className="text-right">{t('Matched', '匹配料号')}</TableHead>
-                    <TableHead>{t('Status', '状态')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {uploadBatches.map((batch) => (
-                    <TableRow key={batch.id}>
-                      <TableCell className="font-medium">{batch.ownerName}</TableCell>
-                      <TableCell
-                        className="max-w-[180px] truncate font-mono text-xs"
-                        title={batch.fileName}
-                      >
-                        {batch.fileName}
-                      </TableCell>
-                      <TableCell className="max-w-[140px] truncate" title={batch.boardName}>
-                        {batch.boardName}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {batch.matchedCount}/{batch.itemCount}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={batch.status === '已入库' ? 'secondary' : 'outline'}
-                        >
-                          {batch.status === '已入库'
-                            ? t('Stocked', '已入库')
-                            : t('Review', '待校对')}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              <EnhancedDataTable
+                tableId="overview-batches"
+                data={uploadBatches}
+                columns={uploadBatchColumns}
+                getRowId={(batch) => batch.id}
+              />
             )}
           </CardContent>
         </Card>

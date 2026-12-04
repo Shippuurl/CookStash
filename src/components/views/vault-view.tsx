@@ -26,16 +26,9 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { EnhancedDataTable, type EnhancedColumnDef } from '@/components/ui/enhanced-data-table'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { apiJson, PENDING_INVITE_KEY } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
@@ -463,6 +456,130 @@ export function VaultView({ token, currentMember, onInventoryChanged }: VaultVie
         .filter(([, q]) => q > 0)
         .map(([bomItemId, qty]) => ({ bomItemId, qty })),
     [draftQty]
+  )
+
+  const sharedVaultColumns = useMemo<EnhancedColumnDef<SharedVaultBomItem>[]>(
+    () => [
+      {
+        id: 'lcscCode',
+        size: 112,
+        minSize: 88,
+        maxSize: 180,
+        enableHiding: false,
+        meta: {
+          label: t('LCSC #', '料号'),
+          cellClassName: 'font-mono text-xs font-medium',
+        },
+        header: () => <span className="truncate">{t('LCSC #', '料号')}</span>,
+        cell: ({ row }) => <span className="block truncate">{row.original.lcscCode}</span>,
+      },
+      {
+        id: 'mpnName',
+        size: 240,
+        minSize: 140,
+        maxSize: 440,
+        enableHiding: false,
+        meta: {
+          label: t('MPN / Name', '型号 / 名称'),
+        },
+        header: () => <span className="truncate">{t('MPN / Name', '型号 / 名称')}</span>,
+        cell: ({ row }) => {
+          const it = row.original
+          return (
+            <div className="min-w-0">
+              <div className="truncate text-xs font-medium" title={it.mpn}>
+                {it.mpn}
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground" title={it.name}>
+                {it.name}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'footprintName',
+        size: 118,
+        minSize: 80,
+        maxSize: 220,
+        meta: {
+          label: t('Package', '封装'),
+          cellClassName: 'text-xs',
+        },
+        header: () => <span className="truncate">{t('Package', '封装')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.footprintName}>
+            {row.original.footprintName}
+          </span>
+        ),
+      },
+      {
+        id: 'availableQty',
+        size: 116,
+        minSize: 88,
+        maxSize: 180,
+        meta: {
+          label: t('Avail', '可用余量'),
+          align: 'right',
+          cellClassName: 'font-mono text-xs tabular-nums',
+        },
+        header: () => <span className="truncate">{t('Avail', '可用余量')}</span>,
+        cell: ({ row }) => {
+          const it = row.original
+          return (
+            <div>
+              <span
+                className={
+                  it.availableQty > 0
+                    ? 'font-semibold text-emerald-700'
+                    : 'text-muted-foreground'
+                }
+              >
+                {it.availableQty}
+              </span>
+              {it.reservedQty > 0 && (
+                <span className="ml-1 text-[10px] text-amber-600">
+                  ({t('res', '锁')} {it.reservedQty})
+                </span>
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        id: 'requestQty',
+        size: 112,
+        minSize: 88,
+        maxSize: 180,
+        meta: {
+          label: t('Request', '申请数量'),
+          align: 'right',
+        },
+        header: () => <span className="truncate">{t('Request', '申请数量')}</span>,
+        cell: ({ row }) => {
+          const it = row.original
+          return (
+            <Input
+              type="number"
+              min={0}
+              max={it.availableQty}
+              disabled={it.availableQty <= 0}
+              className="ml-auto h-7 w-full max-w-20 text-right font-mono text-xs"
+              value={draftQty[it.id] ?? ''}
+              placeholder="0"
+              onChange={(e) => {
+                const v = Math.min(
+                  it.availableQty,
+                  Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                )
+                setDraftQty((prev) => ({ ...prev, [it.id]: v }))
+              }}
+            />
+          )
+        },
+      },
+    ],
+    [draftQty, t]
   )
 
   async function handleSubmitMaterialRequest() {
@@ -1028,69 +1145,14 @@ export function VaultView({ token, currentMember, onInventoryChanged }: VaultVie
               <CardContent className="space-y-4">
                 {sharedVault && (
                   <>
-                    <div className="max-h-96 overflow-auto rounded-md border">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>{t('LCSC #', '料号')}</TableHead>
-                            <TableHead>{t('MPN / Name', '型号 / 名称')}</TableHead>
-                            <TableHead>{t('Package', '封装')}</TableHead>
-                            <TableHead className="text-right">{t('Avail', '可用余量')}</TableHead>
-                            <TableHead className="text-right">{t('Request', '申请数量')}</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {filteredSharedItems.map((it) => (
-                            <TableRow key={it.id}>
-                              <TableCell className="font-mono text-xs font-medium">
-                                {it.lcscCode}
-                              </TableCell>
-                              <TableCell>
-                                <div className="text-xs font-medium">{it.mpn}</div>
-                                <div className="text-[11px] text-muted-foreground">
-                                  {it.name}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-xs">{it.footprintName}</TableCell>
-                              <TableCell className="text-right font-mono text-xs tabular-nums">
-                                <span
-                                  className={
-                                    it.availableQty > 0
-                                      ? 'font-semibold text-emerald-700'
-                                      : 'text-muted-foreground'
-                                  }
-                                >
-                                  {it.availableQty}
-                                </span>
-                                {it.reservedQty > 0 && (
-                                  <span className="ml-1 text-[10px] text-amber-600">
-                                    ({t('res', '锁')} {it.reservedQty})
-                                  </span>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={it.availableQty}
-                                  disabled={it.availableQty <= 0}
-                                  className="ml-auto h-7 w-20 text-right font-mono text-xs"
-                                  value={draftQty[it.id] ?? ''}
-                                  placeholder="0"
-                                  onChange={(e) => {
-                                    const v = Math.min(
-                                      it.availableQty,
-                                      Math.max(0, Number.parseInt(e.target.value, 10) || 0)
-                                    )
-                                    setDraftQty((prev) => ({ ...prev, [it.id]: v }))
-                                  }}
-                                />
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
+                    <EnhancedDataTable
+                      tableId="vault-shared"
+                      data={filteredSharedItems}
+                      columns={sharedVaultColumns}
+                      getRowId={(it) => it.id}
+                      tableContainerClassName="max-h-96 overflow-y-auto"
+                      emptyState={t('No shared parts found.', '共享仓暂无匹配物料')}
+                    />
 
                     <div className="grid gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-4">
                       <Input

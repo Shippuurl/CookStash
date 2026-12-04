@@ -1,20 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Check, Download, Search, ShoppingCart, Sparkles, Trash2 } from 'lucide-react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { EnhancedDataTable, type EnhancedColumnDef } from '@/components/ui/enhanced-data-table'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useI18n } from '@/lib/i18n'
 import { toast } from '@/lib/toast'
@@ -30,6 +23,11 @@ interface ProcurementViewProps {
   ) => Promise<void>
   onReceive: (id: string, receipt: PurchaseReceipt) => Promise<void>
   onDeleteItem: (id: string) => Promise<void>
+  onBatchDeleteItems?: (ids: string[]) => Promise<{
+    deletedIds: string[]
+    deletedCount: number
+    skippedReceivedCount: number
+  }>
 }
 
 export function ProcurementView({
@@ -39,27 +37,34 @@ export function ProcurementView({
   onReceive,
   onUpdateItem,
   onDeleteItem,
+  onBatchDeleteItems,
 }: ProcurementViewProps) {
   const { t } = useI18n()
   const [statusFilter, setStatusFilter] = useState<string>('全部')
   const [search, setSearch] = useState('')
   const [editingQty, setEditingQty] = useState<Record<string, string>>({})
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [pendingDelete, setPendingDelete] = useState<PurchaseRequestItem | null>(null)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
 
   const [receiving, setReceiving] = useState<PurchaseRequestItem | null>(null)
   const [receipt, setReceipt] = useState<PurchaseReceipt>({ batchRef: '', location: '', quantity: 1 })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  function openReceipt(item: PurchaseRequestItem) {
-    setError('')
-    setReceipt({
-      batchRef: '',
-      quantity: item.orderQty - item.receivedQty,
-      location: t('Receiving Shelf', '采购收货区'),
-    })
-    setReceiving(item)
-  }
+  const openReceipt = useCallback(
+    (item: PurchaseRequestItem) => {
+      setError('')
+      setReceipt({
+        batchRef: '',
+        quantity: item.orderQty - item.receivedQty,
+        location: t('Receiving Shelf', '采购收货区'),
+      })
+      setReceiving(item)
+    },
+    [t]
+  )
 
   async function submitReceipt(e: React.FormEvent) {
     e.preventDefault()
@@ -88,6 +93,83 @@ export function ProcurementView({
       )
     })
   }, [items, statusFilter, search])
+
+  const deletableMap = useMemo(
+    () => new Map(items.filter((i) => i.receivedQty === 0).map((i) => [i.id, i])),
+    [items]
+  )
+  const selectedSet = useMemo(
+    () => new Set(selectedIds.filter((id) => deletableMap.has(id))),
+    [selectedIds, deletableMap]
+  )
+  const validSelectedIds = useMemo(() => Array.from(selectedSet), [selectedSet])
+  const deletableFilteredIds = useMemo(
+    () => filtered.filter((i) => i.receivedQty === 0).map((i) => i.id),
+    [filtered]
+  )
+  const allFilteredSelected =
+    deletableFilteredIds.length > 0 && deletableFilteredIds.every((id) => selectedSet.has(id))
+  const someFilteredSelected =
+    deletableFilteredIds.some((id) => selectedSet.has(id)) && !allFilteredSelected
+
+  const toggleSelectRow = useCallback(
+    (id: string) => {
+      if (!deletableMap.has(id)) return
+      setSelectedIds((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      )
+    },
+    [deletableMap]
+  )
+
+  const toggleSelectAllFiltered = useCallback(() => {
+    if (deletableFilteredIds.length === 0) return
+    const filteredSet = new Set(deletableFilteredIds)
+    setSelectedIds((prev) => {
+      const cleaned = prev.filter((id) => deletableMap.has(id))
+      if (allFilteredSelected) {
+        return cleaned.filter((id) => !filteredSet.has(id))
+      }
+      const next = new Set(cleaned)
+      for (const id of deletableFilteredIds) next.add(id)
+      return Array.from(next)
+    })
+  }, [allFilteredSelected, deletableFilteredIds, deletableMap])
+
+  async function confirmBatchDelete() {
+    if (validSelectedIds.length === 0 || batchBusy) return
+    setBatchBusy(true)
+    try {
+      let deletedCount = 0
+      let skipped = 0
+      if (onBatchDeleteItems) {
+        const res = await onBatchDeleteItems(validSelectedIds)
+        deletedCount = res.deletedCount
+        skipped = res.skippedReceivedCount
+        const removed = new Set(res.deletedIds)
+        setSelectedIds((prev) => prev.filter((id) => !removed.has(id)))
+      } else {
+        for (const id of validSelectedIds) {
+          await onDeleteItem(id)
+        }
+        deletedCount = validSelectedIds.length
+        setSelectedIds([])
+      }
+      setBatchDeleteOpen(false)
+      toast.info(
+        skipped > 0
+          ? t(
+              `Removed ${deletedCount} procurement items (${skipped} received skipped).`,
+              `已批量移除 ${deletedCount} 条采购记录（跳过 ${skipped} 条已收货记录）。`
+            )
+          : t(`Removed ${deletedCount} procurement items.`, `已批量移除 ${deletedCount} 条采购记录。`)
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBatchBusy(false)
+    }
+  }
 
   const pendingCount = items.filter((i) => i.status === '待确认').length
   const confirmedCount = items.filter((i) => i.status === '已确认采购').length
@@ -164,12 +246,273 @@ export function ProcurementView({
     URL.revokeObjectURL(url)
   }
 
-  const statusLabel = (s: PurchaseRequestItem['status']) =>
-    s === '待确认'
-      ? t('Pending', '待确认')
-      : s === '已确认采购'
-        ? t('Ordered', '已确认采购')
-        : t('Received', '已到货')
+  const statusLabel = useCallback(
+    (s: PurchaseRequestItem['status']) =>
+      s === '待确认'
+        ? t('Pending', '待确认')
+        : s === '已确认采购'
+          ? t('Ordered', '已确认采购')
+          : t('Received', '已到货'),
+    [t]
+  )
+
+  const procurementColumns = useMemo<EnhancedColumnDef<PurchaseRequestItem>[]>(
+    () => [
+      {
+        id: 'select',
+        size: 44,
+        minSize: 44,
+        maxSize: 44,
+        enableResizing: false,
+        enableHiding: false,
+        meta: {
+          label: t('Select', '选择'),
+          align: 'center',
+        },
+        header: () => (
+          <input
+            ref={(el) => {
+              if (el) el.indeterminate = someFilteredSelected
+            }}
+            type="checkbox"
+            className="size-4 cursor-pointer rounded accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={deletableFilteredIds.length === 0}
+            checked={allFilteredSelected}
+            onChange={toggleSelectAllFiltered}
+            aria-label={t('Select all deletable rows', '全选当前可删除记录')}
+          />
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          const canDelete = item.receivedQty === 0
+          const isSelected = canDelete && selectedSet.has(item.id)
+          return (
+            <input
+              type="checkbox"
+              className="size-4 cursor-pointer rounded accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={!canDelete}
+              checked={isSelected}
+              onChange={() => toggleSelectRow(item.id)}
+              aria-label={t(`Select procurement ${item.lcscCode}`, `选择采购记录 ${item.lcscCode}`)}
+              title={
+                !canDelete
+                  ? t('Received items cannot be deleted', '已收货记录需保留入库流水，不可删除')
+                  : undefined
+              }
+            />
+          )
+        },
+      },
+      {
+        id: 'lcscCode',
+        size: 106,
+        minSize: 88,
+        maxSize: 180,
+        enableHiding: false,
+        meta: {
+          label: t('LCSC #', '立创编号'),
+          cellClassName: 'font-mono text-xs',
+        },
+        header: () => <span className="truncate">{t('LCSC #', '立创编号')}</span>,
+        cell: ({ row }) => <span className="block truncate">{row.original.lcscCode}</span>,
+      },
+      {
+        id: 'partPackage',
+        size: 220,
+        minSize: 140,
+        maxSize: 420,
+        enableHiding: false,
+        meta: {
+          label: t('Part / Package', '器件 / 封装'),
+        },
+        header: () => <span className="truncate">{t('Part / Package', '器件 / 封装')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium" title={item.name}>
+                {item.name}
+              </div>
+              <div className="truncate text-xs text-muted-foreground" title={item.footprint}>
+                {item.footprint}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'board',
+        size: 185,
+        minSize: 120,
+        maxSize: 340,
+        meta: {
+          label: t('Source Board', '来源板卡'),
+        },
+        header: () => <span className="truncate">{t('Source Board', '来源板卡')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="min-w-0">
+              <div className="truncate text-xs font-medium" title={item.boardName}>
+                {item.boardName}
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t(`${item.plannedQty} sets`, `按 ${item.plannedQty} 套核算`)} · {item.updatedAt}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'currentStock',
+        size: 96,
+        minSize: 78,
+        maxSize: 160,
+        meta: {
+          label: t('Stock', '当前库存'),
+          align: 'right',
+          cellClassName: 'font-mono text-xs tabular-nums',
+        },
+        header: () => <span className="truncate">{t('Stock', '当前库存')}</span>,
+        cell: ({ row }) => <span>{row.original.currentStock}</span>,
+      },
+      {
+        id: 'shortageQty',
+        size: 96,
+        minSize: 78,
+        maxSize: 160,
+        meta: {
+          label: t('Short', '缺口数量'),
+          align: 'right',
+          cellClassName: 'font-mono text-xs font-semibold text-destructive tabular-nums',
+        },
+        header: () => <span className="truncate">{t('Short', '缺口数量')}</span>,
+        cell: ({ row }) => <span>{row.original.shortageQty}</span>,
+      },
+      {
+        id: 'orderQty',
+        size: 120,
+        minSize: 96,
+        maxSize: 180,
+        meta: {
+          label: t('Order Qty', '拟采购数量'),
+          align: 'right',
+        },
+        header: () => <span className="truncate">{t('Order Qty', '拟采购数量')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          const qtyDraft = editingQty[item.id] ?? String(item.orderQty)
+          return (
+            <Input
+              type="number"
+              disabled={item.receivedQty > 0 || item.status === '已到货'}
+              min={0}
+              className="ml-auto h-7 w-full max-w-24 text-right font-mono text-xs tabular-nums"
+              value={qtyDraft}
+              onChange={(e) =>
+                setEditingQty((prev) => ({
+                  ...prev,
+                  [item.id]: e.target.value,
+                }))
+              }
+              onBlur={() => {
+                const nextVal = Math.max(0, Number.parseInt(qtyDraft, 10) || 0)
+                if (nextVal !== item.orderQty) {
+                  void onUpdateItem(item.id, { orderQty: nextVal })
+                }
+              }}
+            />
+          )
+        },
+      },
+      {
+        id: 'status',
+        size: 122,
+        minSize: 96,
+        maxSize: 200,
+        meta: {
+          label: t('Status', '状态'),
+        },
+        header: () => <span className="truncate">{t('Status', '状态')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="min-w-0">
+              <Badge
+                variant={
+                  item.status === '已到货'
+                    ? 'secondary'
+                    : item.status === '已确认采购'
+                      ? 'default'
+                      : 'outline'
+                }
+              >
+                {statusLabel(item.status)}
+              </Badge>
+              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                {t(`Recv ${item.receivedQty}/${item.orderQty}`, `已收 ${item.receivedQty} / ${item.orderQty}`)}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'actions',
+        size: 146,
+        minSize: 118,
+        maxSize: 240,
+        meta: {
+          label: t('Actions', '操作'),
+          align: 'right',
+        },
+        header: () => <span className="truncate">{t('Actions', '操作')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="flex items-center justify-end gap-1">
+              {item.status === '待确认' && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void onUpdateItem(item.id, { status: '已确认采购' })}
+                >
+                  <Check />
+                  {t('Confirm', '确认采购')}
+                </Button>
+              )}
+              {item.status === '已确认采购' && (
+                <Button variant="secondary" size="xs" onClick={() => openReceipt(item)}>
+                  {t('Receive', '收货入库')}
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={item.receivedQty > 0}
+                aria-label={t(`Delete procurement ${item.lcscCode}`, `删除采购记录 ${item.lcscCode}`)}
+                onClick={() => setPendingDelete(item)}
+              >
+                <Trash2 className="size-3.5 text-muted-foreground" />
+              </Button>
+            </div>
+          )
+        },
+      },
+    ],
+    [
+      allFilteredSelected,
+      deletableFilteredIds.length,
+      editingQty,
+      onUpdateItem,
+      openReceipt,
+      selectedSet,
+      someFilteredSelected,
+      statusLabel,
+      t,
+      toggleSelectAllFiltered,
+      toggleSelectRow,
+    ]
+  )
 
   return (
     <div className="space-y-4">
@@ -264,7 +607,7 @@ export function ProcurementView({
       </div>
 
       <Card>
-        <CardContent className="p-0">
+        <CardContent className="pt-4">
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-sm text-muted-foreground">
               <ShoppingCart className="size-8 opacity-40" />
@@ -277,120 +620,50 @@ export function ProcurementView({
               </div>
             </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('LCSC #', '立创编号')}</TableHead>
-                  <TableHead>{t('Part / Package', '器件 / 封装')}</TableHead>
-                  <TableHead>{t('Source Board', '来源板卡')}</TableHead>
-                  <TableHead className="text-right">{t('Stock', '当前库存')}</TableHead>
-                  <TableHead className="text-right">{t('Short', '缺口数量')}</TableHead>
-                  <TableHead className="text-right">{t('Order Qty', '拟采购数量')}</TableHead>
-                  <TableHead>{t('Status', '状态')}</TableHead>
-                  <TableHead className="text-right">{t('Actions', '操作')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filtered.map((item) => {
-                  const qtyDraft = editingQty[item.id] ?? String(item.orderQty)
-                  return (
-                    <TableRow key={item.id}>
-                      <TableCell className="font-mono text-xs">{item.lcscCode}</TableCell>
-                      <TableCell>
-                        <div className="text-sm font-medium">{item.name}</div>
-                        <div className="text-xs text-muted-foreground">{item.footprint}</div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="text-xs font-medium">{item.boardName}</div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {t(`${item.plannedQty} sets`, `按 ${item.plannedQty} 套核算`)} · {item.updatedAt}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {item.currentStock}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-semibold text-destructive tabular-nums">
-                        {item.shortageQty}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Input
-                          type="number"
-                          disabled={item.receivedQty > 0 || item.status === '已到货'}
-                          min={0}
-                          className="ml-auto h-7 w-24 text-right font-mono text-xs tabular-nums"
-                          value={qtyDraft}
-                          onChange={(e) =>
-                            setEditingQty((prev) => ({
-                              ...prev,
-                              [item.id]: e.target.value,
-                            }))
-                          }
-                          onBlur={() => {
-                            const nextVal = Math.max(
-                              0,
-                              Number.parseInt(qtyDraft, 10) || 0
-                            )
-                            if (nextVal !== item.orderQty) {
-                              void onUpdateItem(item.id, { orderQty: nextVal })
-                            }
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            item.status === '已到货'
-                              ? 'secondary'
-                              : item.status === '已确认采购'
-                                ? 'default'
-                                : 'outline'
-                          }
-                        >
-                          {statusLabel(item.status)}
-                        </Badge>
-                        <div className="text-xs text-muted-foreground">
-                          {t(`Recv ${item.receivedQty}/${item.orderQty}`, `已收 ${item.receivedQty} / ${item.orderQty}`)}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          {item.status === '待确认' && (
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              onClick={() =>
-                                void onUpdateItem(item.id, { status: '已确认采购' })
-                              }
-                            >
-                              <Check />
-                              {t('Confirm', '确认采购')}
-                            </Button>
-                          )}
-                          {item.status === '已确认采购' && (
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => openReceipt(item)}
-                            >
-                              {t('Receive', '收货入库')}
-                            </Button>
-                          )}
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={item.receivedQty > 0}
-                            aria-label={t(`Delete procurement ${item.lcscCode}`, `删除采购记录 ${item.lcscCode}`)}
-                            onClick={() => setPendingDelete(item)}
-                          >
-                            <Trash2 className="size-3.5 text-muted-foreground" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
+            <EnhancedDataTable
+              tableId="procurement"
+              data={filtered}
+              columns={procurementColumns}
+              getRowId={(item) => item.id}
+              getRowClassName={(item) =>
+                item.receivedQty === 0 && selectedSet.has(item.id) ? 'bg-muted/50' : undefined
+              }
+              toolbarLeft={
+                validSelectedIds.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">
+                      {t(`${validSelectedIds.length} selected`, `已选 ${validSelectedIds.length} 项`)}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={batchBusy}
+                      onClick={() => setSelectedIds([])}
+                    >
+                      {t('Clear selection', '清空选择')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="xs"
+                      disabled={batchBusy}
+                      onClick={() => setBatchDeleteOpen(true)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t(`Delete Selected (${validSelectedIds.length})`, `批量删除 (${validSelectedIds.length})`)}
+                    </Button>
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    {t(
+                      'Drag column dividers to resize · double-click to reset',
+                      '拖拽表头分隔线可调列宽 · 双击分隔线恢复默认'
+                    )}
+                  </span>
+                )
+              }
+            />
           )}
         </CardContent>
       </Card>
@@ -438,8 +711,23 @@ export function ProcurementView({
           const target = pendingDelete
           setPendingDelete(null)
           await onDeleteItem(target.id)
+          setSelectedIds((prev) => prev.filter((id) => id !== target.id))
           toast.info(t(`Removed ${target.lcscCode}`, `已移除采购项 ${target.lcscCode}`))
         }}
+      />
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !batchBusy) setBatchDeleteOpen(false)
+        }}
+        title={t(`Delete ${validSelectedIds.length} procurement items?`, `确认批量删除 ${validSelectedIds.length} 条采购记录？`)}
+        description={t(
+          `Remove ${validSelectedIds.length} selected unreceived lines from the procurement queue? Already-received records will never be affected.`,
+          `将从待确认采购清单中永久移除已选中的 ${validSelectedIds.length} 条未收货记录（如含已收货记录会自动保留）。`
+        )}
+        confirmLabel={batchBusy ? t('Deleting…', '删除中…') : t('Batch Delete', '确认批量删除')}
+        destructive
+        onConfirm={confirmBatchDelete}
       />
     </div>
   )

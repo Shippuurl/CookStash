@@ -284,6 +284,35 @@ class MaterialWorkflowTest(unittest.TestCase):
             self.assertEqual(result.json()["receivedQty"], 2)
         self.assertEqual(self.stock("C133065"), 3)
 
+    def test_batch_delete_procurement(self):
+        path = self.base + "/boards/" + self.board
+        csv_text = "嘉立创编号,数量,位号\nC133065,3,U1\nC14663,5,R1\nC86018,4,C1\n"
+        self.assertEqual(
+            self.api.post(path + "/bom-csv", files={"file": ("multi.csv", csv_text.encode())}).status_code,
+            200,
+        )
+        exported = self.post("/procurement/export-shortage", self.kit)
+        by_code = {r["lcscCode"]: r["id"] for r in exported["items"]}
+        id1, id2, id3 = by_code["C133065"], by_code["C14663"], by_code["C86018"]
+
+        # Confirm then mark id1 received so it is protected from deletion
+        self.assertEqual(self.api.patch(self.base + "/procurement/" + id1, json={"status": "已确认采购"}).status_code, 200)
+        self.assertEqual(self.api.patch(self.base + "/procurement/" + id1, json={"status": "已到货"}).status_code, 200)
+        self.assertEqual(self.api.post(self.base + "/procurement/batch-delete", json={"ids": [id1]}).status_code, 409)
+        self.assertEqual(self.api.post(self.base + "/procurement/batch-delete", json={"ids": ["missing-id"]}).status_code, 404)
+
+        res_mixed = self.api.post(self.base + "/procurement/batch-delete", json={"ids": [id1, id2, id3, id2]})
+        self.assertEqual(res_mixed.status_code, 200)
+        body = res_mixed.json()
+        self.assertEqual(set(body["deletedIds"]), {id2, id3})
+        self.assertEqual(body["deletedCount"], 2)
+        self.assertEqual(body["skippedReceivedCount"], 1)
+
+        remaining_ids = {r["id"] for r in self.api.get(self.base + "/procurement").json()}
+        self.assertIn(id1, remaining_ids)
+        self.assertNotIn(id2, remaining_ids)
+        self.assertNotIn(id3, remaining_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

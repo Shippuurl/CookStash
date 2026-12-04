@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { CopyPartNumber } from '@/components/copy-part-number'
 import { Button } from '@/components/ui/button'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { EnhancedDataTable, type EnhancedColumnDef } from '@/components/ui/enhanced-data-table'
 import { PriceHistoryDialog } from '@/components/price-history-dialog'
 import type { CatalogPart } from '@/components/part-gallery'
 import type { PriceHistoryPoint } from '@/types/studio'
@@ -17,6 +17,98 @@ export function CatalogView({ token, loadPoints, initialQuery }: { token: string
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<CatalogPart | null>(null)
   const query = input.trim()
+
+  const catalogColumns = useMemo<EnhancedColumnDef<CatalogPart>[]>(
+    () => [
+      {
+        id: 'lcsc',
+        size: 120,
+        minSize: 96,
+        maxSize: 200,
+        enableHiding: false,
+        meta: {
+          label: t('LCSC #', '立创料号'),
+          cellClassName: 'p-0',
+        },
+        header: () => <span className="truncate">{t('LCSC #', '立创料号')}</span>,
+        cell: ({ row }) => (
+          <div onClick={(e) => e.stopPropagation()}>
+            <CopyPartNumber code={row.original.lcsc} />
+          </div>
+        ),
+      },
+      {
+        id: 'model',
+        size: 250,
+        minSize: 150,
+        maxSize: 460,
+        enableHiding: false,
+        meta: {
+          label: t('MPN', '厂家型号'),
+        },
+        header: () => <span className="truncate">{t('MPN', '厂家型号')}</span>,
+        cell: ({ row }) => {
+          const part = row.original
+          return (
+            <button
+              type="button"
+              className="block max-w-full truncate text-left font-medium hover:underline"
+              title={part.model || t('View price history', '查看物料行情')}
+            >
+              {part.model || t('View Quote', '查看行情')}
+            </button>
+          )
+        },
+      },
+      {
+        id: 'manufacturer',
+        size: 165,
+        minSize: 100,
+        maxSize: 320,
+        meta: {
+          label: t('Brand', '品牌'),
+        },
+        header: () => <span className="truncate">{t('Brand', '品牌')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.manufacturer ?? undefined}>
+            {row.original.manufacturer ?? '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'package',
+        size: 150,
+        minSize: 96,
+        maxSize: 300,
+        meta: {
+          label: t('Package', '封装'),
+        },
+        header: () => <span className="truncate">{t('Package', '封装')}</span>,
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.package ?? undefined}>
+            {row.original.package ?? '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'stock',
+        size: 140,
+        minSize: 100,
+        maxSize: 220,
+        meta: {
+          label: t('LCSC Stock', '商城现货（件）'),
+          align: 'right',
+          cellClassName: 'tabular-nums',
+        },
+        header: () => <span className="truncate">{t('LCSC Stock', '商城现货（件）')}</span>,
+        cell: ({ row }) => (
+          <span>{row.original.quote?.stock.toLocaleString() ?? t('Pending', '待查询')}</span>
+        ),
+      },
+    ],
+    [t]
+  )
+
   useEffect(() => {
     if (query.length < 2) return
     const abort = new AbortController()
@@ -35,15 +127,21 @@ export function CatalogView({ token, loadPoints, initialQuery }: { token: string
       ? <p role="alert">{error.message}. <Button size="xs" variant="outline" onClick={() => { setError(null); setAttempt(n => n + 1) }}>{t('Retry', '重试')}</Button></p>
       : results?.query !== query ? <p role="status">{t('Searching…', '搜索中…')}</p>
       : !results.parts.length ? <p role="status">{t('No matching components found.', '没有找到匹配的元件。')}</p>
-      : <div className="rounded-lg border"><Table>
-          <TableHeader><TableRow><TableHead>{t('LCSC #', '立创料号')}</TableHead><TableHead>{t('MPN', '厂家型号')}</TableHead><TableHead>{t('Brand', '品牌')}</TableHead><TableHead>{t('Package', '封装')}</TableHead><TableHead className="text-right">{t('LCSC Stock', '商城现货（件）')}</TableHead></TableRow></TableHeader>
-          <TableBody>{results.parts.map(part => <TableRow key={part.lcsc} className="cursor-pointer" onClick={() => setSelected(part)}>
-            <TableCell className="p-0"><CopyPartNumber code={part.lcsc} /></TableCell>
-            <TableCell><button type="button" title={t('View price history', '查看物料行情')}>{part.model || t('View Quote', '查看行情')}</button></TableCell>
-            <TableCell>{part.manufacturer ?? '—'}</TableCell><TableCell>{part.package ?? '—'}</TableCell>
-            <TableCell className="text-right tabular-nums">{part.quote?.stock.toLocaleString() ?? t('Pending', '待查询')}</TableCell>
-          </TableRow>)}</TableBody>
-        </Table>{results.parts.length === 40 && <p className="p-2 text-xs text-muted-foreground">{t('Showing top 40 results — refine your query to narrow down.', '显示前 40 项，可继续输入以缩小范围。')}</p>}</div>)}
+      : <div className="space-y-2">
+          <EnhancedDataTable
+            tableId="catalog"
+            data={results.parts}
+            columns={catalogColumns}
+            getRowId={(part) => part.lcsc}
+            onRowClick={(part) => setSelected(part)}
+            toolbarLeft={
+              <span className="text-[11px] text-muted-foreground">
+                {t('Click a row for price history · drag dividers to resize', '点击行查看行情 · 拖拽表头分隔线可调列宽')}
+              </span>
+            }
+          />
+          {results.parts.length === 40 && <p className="px-1 text-xs text-muted-foreground">{t('Showing top 40 results — refine your query to narrow down.', '显示前 40 项，可继续输入以缩小范围。')}</p>}
+        </div>)}
     {selected && <PriceHistoryDialog key={selected.lcsc} lcscCode={selected.lcsc} partTitle={selected.model ?? undefined}
       revision="" loadPoints={loadPoints} onClose={() => setSelected(null)} />}
   </div>

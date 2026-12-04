@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -47,15 +47,9 @@ import {
   SelectTrigger,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { EnhancedDataTable, type EnhancedColumnDef } from '@/components/ui/enhanced-data-table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useTablePreferences } from '@/hooks/use-table-preferences'
 import { useI18n } from '@/lib/i18n'
 import { toast } from '@/lib/toast'
 import type {
@@ -68,6 +62,37 @@ import type {
 
 type SortKey = 'updated' | 'lcsc' | 'name' | 'footprint' | 'quantity' | 'jlcStock' | 'unitPrice'
 type SortDir = 'asc' | 'desc'
+
+const ENGINEERING_COLUMN_VISIBILITY = {
+  lcsc: true,
+  name: true,
+  footprint: true,
+  location: true,
+  quantity: true,
+  actions: true,
+  jlcStock: false,
+  unitPrice: false,
+  quoteStatus: false,
+} as const
+
+const QUOTES_COLUMN_VISIBILITY = {
+  lcsc: true,
+  name: true,
+  footprint: false,
+  location: false,
+  quantity: true,
+  actions: false,
+  jlcStock: true,
+  unitPrice: true,
+  quoteStatus: true,
+} as const
+
+function matchesVisibilityPreset(
+  current: Record<string, boolean>,
+  preset: Record<string, boolean>
+): boolean {
+  return Object.entries(preset).every(([key, expected]) => (current[key] ?? true) === expected)
+}
 
 interface BomInventoryViewProps extends StockAdjustmentActions {
   token: string
@@ -118,7 +143,18 @@ export function BomInventoryView({
   const { t } = useI18n()
   const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter || 'mine')
   const [statusFilter, setStatusFilter] = useState<'all' | 'alert' | 'pending'>(initialStatusFilter)
-  const [columnPreset, setColumnPreset] = useState<'engineering' | 'quotes'>('engineering')
+  const tablePrefs = useTablePreferences({
+    tableId: 'bom-inventory',
+    defaultColumnVisibility: { ...ENGINEERING_COLUMN_VISIBILITY },
+  })
+  const isEngineeringPreset = matchesVisibilityPreset(
+    tablePrefs.columnVisibility,
+    ENGINEERING_COLUMN_VISIBILITY
+  )
+  const isQuotesPreset = matchesVisibilityPreset(
+    tablePrefs.columnVisibility,
+    QUOTES_COLUMN_VISIBILITY
+  )
   const [sortKey, setSortKey] = useState<SortKey>('updated')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [query, setQuery] = useState('')
@@ -174,19 +210,33 @@ export function BomInventoryView({
   const editingItem = activeItems.find((item) => item.id === editingId && item.ownerId === currentMember.id)
   const isTableLoading = loading || remoteLoading
 
-  function toggleSort(field: SortKey) {
-    if (sortKey === field) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
-    } else {
-      setSortKey(field)
-      setSortDir(field === 'quantity' || field === 'lcsc' || field === 'name' || field === 'footprint' ? 'asc' : 'desc')
-    }
-  }
+  const toggleSort = useCallback(
+    (field: SortKey) => {
+      if (sortKey === field) {
+        setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+      } else {
+        setSortKey(field)
+        setSortDir(
+          field === 'quantity' || field === 'lcsc' || field === 'name' || field === 'footprint'
+            ? 'asc'
+            : 'desc'
+        )
+      }
+    },
+    [sortKey]
+  )
 
-  function renderSortIcon(field: SortKey) {
-    if (sortKey !== field) return <ArrowUpDown className="size-3 opacity-45" />
-    return sortDir === 'asc' ? <ArrowUp className="size-3 text-primary" /> : <ArrowDown className="size-3 text-primary" />
-  }
+  const renderSortIcon = useCallback(
+    (field: SortKey) => {
+      if (sortKey !== field) return <ArrowUpDown className="size-3 shrink-0 opacity-45" />
+      return sortDir === 'asc' ? (
+        <ArrowUp className="size-3 shrink-0 text-primary" />
+      ) : (
+        <ArrowDown className="size-3 shrink-0 text-primary" />
+      )
+    },
+    [sortDir, sortKey]
+  )
 
   const [formLcsc, setFormLcsc] = useState('')
   const [formMpn, setFormMpn] = useState('')
@@ -210,12 +260,413 @@ export function BomInventoryView({
     return () => window.clearTimeout(timer)
   }, [copyResult])
 
-  async function copyPartCode(item: BomInventoryItem) {
-    const request = ++copyRequest.current
-    const ok = await copyText(item.lcscCode)
-    if (request === copyRequest.current) setCopyResult({ id: item.id, code: item.lcscCode, ok })
-    if (ok) toast.success(t(`Copied ${item.lcscCode}`, `已复制料号 ${item.lcscCode}`), { durationMs: 2200 })
-  }
+  const copyPartCode = useCallback(
+    async (item: BomInventoryItem) => {
+      const request = ++copyRequest.current
+      const ok = await copyText(item.lcscCode)
+      if (request === copyRequest.current) setCopyResult({ id: item.id, code: item.lcscCode, ok })
+      if (ok) toast.success(t(`Copied ${item.lcscCode}`, `已复制料号 ${item.lcscCode}`), { durationMs: 2200 })
+    },
+    [t]
+  )
+
+  const inventoryColumns = useMemo<EnhancedColumnDef<BomInventoryItem>[]>(
+    () => [
+      {
+        id: 'lcsc',
+        size: 116,
+        minSize: 92,
+        maxSize: 210,
+        enableHiding: false,
+        meta: {
+          label: t('LCSC #', '料号 (JLC)'),
+          cellClassName: 'group/copy p-0',
+        },
+        header: () => (
+          <button
+            type="button"
+            onClick={() => toggleSort('lcsc')}
+            className="inline-flex max-w-full items-center gap-1 font-medium hover:text-foreground"
+          >
+            <span className="truncate">{t('LCSC #', '料号 (JLC)')}</span>
+            {renderSortIcon('lcsc')}
+          </button>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                void copyPartCode(item)
+              }}
+              className="flex h-full w-full cursor-copy items-center gap-1.5 rounded-sm px-2.5 py-2 text-left font-mono text-xs font-medium focus-visible:outline-2"
+              aria-label={t(`Copy ${item.lcscCode}`, `复制料号 ${item.lcscCode}`)}
+              title={t('Copy LCSC #', '复制料号')}
+            >
+              <span className="truncate">{item.lcscCode}</span>
+              {copyResult?.id === item.id ? (
+                <Check size={13} className="shrink-0 text-emerald-600" />
+              ) : (
+                <Copy
+                  aria-hidden="true"
+                  size={13}
+                  className="shrink-0 text-muted-foreground opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100"
+                />
+              )}
+            </button>
+          )
+        },
+      },
+      {
+        id: 'name',
+        size: 275,
+        minSize: 165,
+        maxSize: 540,
+        enableHiding: false,
+        meta: {
+          label: t('Part / MPN', '器件 / MPN'),
+        },
+        header: () => (
+          <button
+            type="button"
+            onClick={() => toggleSort('name')}
+            className="inline-flex max-w-full items-center gap-1 font-medium hover:text-foreground"
+          >
+            <span className="truncate">{t('Part / MPN', '器件 / MPN')}</span>
+            {renderSortIcon('name')}
+          </button>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="flex items-center gap-2 overflow-hidden">
+              {item.imageUrl && (
+                <img
+                  src={item.imageUrl}
+                  loading="lazy"
+                  decoding="async"
+                  alt=""
+                  width={40}
+                  height={40}
+                  className="size-10 shrink-0 rounded-md border bg-white object-contain group-data-[density=compact]/table:size-7 group-data-[density=relaxed]/table:size-11"
+                  onError={(e) => {
+                    e.currentTarget.hidden = true
+                  }}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium" title={item.mpn}>
+                  {item.mpn}
+                </div>
+                <div className="truncate text-xs text-muted-foreground" title={item.name}>
+                  {item.name}
+                </div>
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'footprint',
+        size: 118,
+        minSize: 80,
+        maxSize: 260,
+        meta: {
+          label: t('Package', '封装'),
+        },
+        header: () => (
+          <button
+            type="button"
+            onClick={() => toggleSort('footprint')}
+            className="inline-flex max-w-full items-center gap-1 font-medium hover:text-foreground"
+          >
+            <span className="truncate">{t('Package', '封装')}</span>
+            {renderSortIcon('footprint')}
+          </button>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <Badge variant="outline" className="max-w-full truncate" title={item.footprintName}>
+              {item.footprintName}
+            </Badge>
+          )
+        },
+      },
+      {
+        id: 'location',
+        size: 145,
+        minSize: 90,
+        maxSize: 320,
+        meta: {
+          label: t('Bin / Owner', '仓位 / 归属'),
+        },
+        header: () => (
+          <span className="truncate font-medium">{t('Bin / Owner', '仓位 / 归属')}</span>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="min-w-0">
+              <div className="truncate text-xs font-medium" title={item.location}>
+                {item.location}
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground" title={item.ownerName}>
+                {item.ownerName}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'quantity',
+        size: 126,
+        minSize: 95,
+        maxSize: 220,
+        meta: {
+          label: t('Local Stock', '本地库存'),
+          align: 'right',
+          cellClassName: 'tabular-nums',
+        },
+        header: () => (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => toggleSort('quantity')}
+                  className="ml-auto inline-flex max-w-full items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
+                />
+              }
+            >
+              <span className="truncate">{t('Local Stock', '本地库存')}</span>
+              {renderSortIcon('quantity')}
+            </TooltipTrigger>
+            <TooltipContent>
+              {t(
+                'Current quantity vs. safe minimum threshold (click to sort)',
+                '当前可用库存 / 安全库存预警线（点击排序）'
+              )}
+            </TooltipContent>
+          </Tooltip>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          const isLow = item.quantity < item.safeMin
+          const isZero = item.quantity === 0
+          const ratio = Math.min(100, Math.round((item.quantity / Math.max(1, item.safeMin * 2)) * 100))
+          return (
+            <div>
+              <div className="inline-flex items-center justify-end gap-1">
+                {(isZero || isLow) && (
+                  <AlertTriangle
+                    className={`size-3.5 shrink-0 ${
+                      isZero ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  />
+                )}
+                <span
+                  className={
+                    isZero
+                      ? 'font-bold text-destructive'
+                      : isLow
+                        ? 'font-semibold text-amber-600 dark:text-amber-400'
+                        : 'font-medium'
+                  }
+                >
+                  {item.quantity}
+                </span>
+                <span className="text-xs text-muted-foreground">/ {item.safeMin}</span>
+              </div>
+              <div className="mt-1 ml-auto h-1 w-20 max-w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div
+                  className={`h-full rounded-full ${
+                    isZero ? 'bg-destructive' : isLow ? 'bg-amber-500' : 'bg-foreground/50'
+                  }`}
+                  style={{ width: `${ratio}%` }}
+                />
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'jlcStock',
+        size: 118,
+        minSize: 90,
+        maxSize: 220,
+        meta: {
+          label: t('LCSC Stock', 'JLC 库存'),
+          align: 'right',
+          cellClassName: 'tabular-nums',
+        },
+        header: () => (
+          <button
+            type="button"
+            onClick={() => toggleSort('jlcStock')}
+            className="ml-auto inline-flex max-w-full items-center gap-1 font-medium hover:text-foreground"
+          >
+            <span className="truncate">{t('LCSC Stock', 'JLC 库存')}</span>
+            {renderSortIcon('jlcStock')}
+          </button>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          const isOos = item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending'
+          if (item.jlc.syncStatus === 'pending') {
+            return <span className="text-xs text-muted-foreground">{t('Pending', '待同步')}</span>
+          }
+          if (isOos) {
+            return <span className="font-medium text-destructive">{t('0 (OOS)', '0（缺货）')}</span>
+          }
+          return <span>{item.jlc.jlcStock.toLocaleString()}</span>
+        },
+      },
+      {
+        id: 'unitPrice',
+        size: 146,
+        minSize: 105,
+        maxSize: 260,
+        meta: {
+          label: t('Unit / MOQ', '单价 / 起售'),
+          align: 'right',
+          cellClassName: 'tabular-nums',
+        },
+        header: () => (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => toggleSort('unitPrice')}
+                  className="ml-auto inline-flex max-w-full items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
+                />
+              }
+            >
+              <span className="truncate">{t('Unit / MOQ', '单价 / 起售')}</span>
+              {renderSortIcon('unitPrice')}
+            </TooltipTrigger>
+            <TooltipContent>
+              {t(
+                'MOQ = Minimum Order Quantity (+step increment, click to sort)',
+                'MOQ 为最小起订量，括号内为递增步长（点击排序）'
+              )}
+            </TooltipContent>
+          </Tooltip>
+        ),
+        cell: ({ row }) => {
+          const item = row.original
+          if (item.jlc.syncStatus === 'pending') {
+            return <span className="text-xs text-muted-foreground">-</span>
+          }
+          return (
+            <div>
+              <div>
+                {item.jlc.currency === 'USD' ? '$' : '¥'}
+                {item.jlc.unitPrice >= 0.1
+                  ? item.jlc.unitPrice.toFixed(3)
+                  : item.jlc.unitPrice.toFixed(4)}
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t(
+                  `MOQ ${item.jlc.moq} (+${item.jlc.minIncrement})`,
+                  `${item.jlc.moq} 起（+${item.jlc.minIncrement}）`
+                )}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'quoteStatus',
+        size: 136,
+        minSize: 100,
+        maxSize: 220,
+        meta: {
+          label: t('Quote', '行情状态'),
+          align: 'right',
+        },
+        header: () => <span className="truncate font-medium">{t('Quote', '行情状态')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="inline-flex items-center justify-end gap-1.5">
+              {item.jlc.syncStatus === 'synced' && (
+                <Badge variant="secondary">{t('Synced', '已同步')}</Badge>
+              )}
+              {item.jlc.syncStatus === 'stale' && (
+                <Badge variant="destructive">{t('OOS', 'JLC 缺货')}</Badge>
+              )}
+              {item.jlc.syncStatus === 'pending' && (
+                <Badge variant="outline">{t('Pending', '待抓取')}</Badge>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('Price history', '查看物料行情')}
+                title={t('Price history', '查看物料行情')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setHistoryItem(item)
+                }}
+              >
+                <LineChart className="size-3.5" />
+              </Button>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'actions',
+        size: 148,
+        minSize: 120,
+        maxSize: 240,
+        meta: {
+          label: t('Actions', '操作'),
+          align: 'right',
+        },
+        header: () => <span className="truncate font-medium">{t('Actions', '操作')}</span>,
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="inline-flex items-center justify-end gap-1.5">
+              {item.ownerId === currentMember.id && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setEditingId(item.id)
+                  }}
+                >
+                  {t('Adjust', '调整库存')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground hover:text-foreground"
+                title={t('Price history', '查看物料行情')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setHistoryItem(item)
+                }}
+              >
+                <LineChart className="size-3.5" />
+                {t('Chart', '行情')}
+              </Button>
+            </div>
+          )
+        },
+      },
+    ],
+    [copyPartCode, copyResult, currentMember.id, renderSortIcon, t, toggleSort]
+  )
 
   const alertCount = activeItems.filter(
     (item) => item.quantity < item.safeMin || (item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending')
@@ -869,16 +1320,16 @@ export function BomInventoryView({
               <Button
                 type="button"
                 size="xs"
-                variant={columnPreset === 'engineering' ? 'secondary' : 'ghost'}
-                onClick={() => setColumnPreset('engineering')}
+                variant={isEngineeringPreset ? 'secondary' : 'ghost'}
+                onClick={() => tablePrefs.setColumnVisibility({ ...ENGINEERING_COLUMN_VISIBILITY })}
               >
                 {t('Engineering', '工程视图')}
               </Button>
               <Button
                 type="button"
                 size="xs"
-                variant={columnPreset === 'quotes' ? 'secondary' : 'ghost'}
-                onClick={() => setColumnPreset('quotes')}
+                variant={isQuotesPreset ? 'secondary' : 'ghost'}
+                onClick={() => tablePrefs.setColumnVisibility({ ...QUOTES_COLUMN_VISIBILITY })}
               >
                 {t('Quotes', '采购行情')}
               </Button>
@@ -1021,340 +1472,44 @@ export function BomInventoryView({
                 )}
               </div>
 
-              {/* Desktop compact table (>= 768px): fits viewport with zero horizontal blowout */}
+              {/* Desktop resizable & density-configurable table (>= 768px) */}
               <div className="hidden md:block">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-24">
-                        <button
-                          type="button"
-                          onClick={() => toggleSort('lcsc')}
-                          className="inline-flex items-center gap-1 font-medium hover:text-foreground"
-                        >
-                          {t('LCSC #', '料号 (JLC)')}
-                          {renderSortIcon('lcsc')}
-                        </button>
-                      </TableHead>
-                      <TableHead className="min-w-[160px] max-w-[260px]">
-                        <button
-                          type="button"
-                          onClick={() => toggleSort('name')}
-                          className="inline-flex items-center gap-1 font-medium hover:text-foreground"
-                        >
-                          {t('Part / MPN', '器件 / MPN')}
-                          {renderSortIcon('name')}
-                        </button>
-                      </TableHead>
-                      {columnPreset === 'engineering' ? (
-                        <>
-                          <TableHead className="w-24">
-                            <button
-                              type="button"
-                              onClick={() => toggleSort('footprint')}
-                              className="inline-flex items-center gap-1 font-medium hover:text-foreground"
-                            >
-                              {t('Package', '封装')}
-                              {renderSortIcon('footprint')}
-                            </button>
-                          </TableHead>
-                          <TableHead className="w-28">{t('Bin / Owner', '仓位 / 归属')}</TableHead>
-                          <TableHead className="w-28 text-right">
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleSort('quantity')}
-                                    className="ml-auto inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
-                                  />
-                                }
-                              >
-                                {t('Local Stock', '本地库存')}
-                                {renderSortIcon('quantity')}
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                {t('Current quantity vs. safe minimum threshold (click to sort)', '当前可用库存 / 安全库存预警线（点击排序）')}
-                              </TooltipContent>
-                            </Tooltip>
-                          </TableHead>
-                          <TableHead className="w-32 text-right">{t('Actions', '操作')}</TableHead>
-                        </>
-                      ) : (
-                        <>
-                          <TableHead className="w-28 text-right">
-                            <button
-                              type="button"
-                              onClick={() => toggleSort('quantity')}
-                              className="ml-auto inline-flex items-center gap-1 font-medium hover:text-foreground"
-                            >
-                              {t('Local Stock', '本地库存')}
-                              {renderSortIcon('quantity')}
-                            </button>
-                          </TableHead>
-                          <TableHead className="w-28 text-right">
-                            <button
-                              type="button"
-                              onClick={() => toggleSort('jlcStock')}
-                              className="ml-auto inline-flex items-center gap-1 font-medium hover:text-foreground"
-                            >
-                              {t('LCSC Stock', 'JLC 库存')}
-                              {renderSortIcon('jlcStock')}
-                            </button>
-                          </TableHead>
-                          <TableHead className="w-36 text-right">
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleSort('unitPrice')}
-                                    className="ml-auto inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-4 hover:text-foreground"
-                                  />
-                                }
-                              >
-                                {t('Unit / MOQ', '单价 / 起售')}
-                                {renderSortIcon('unitPrice')}
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                {t('MOQ = Minimum Order Quantity (+step increment, click to sort)', 'MOQ 为最小起订量，括号内为递增步长（点击排序）')}
-                              </TooltipContent>
-                            </Tooltip>
-                          </TableHead>
-                          <TableHead className="w-36 text-right">{t('Quote', '行情状态')}</TableHead>
-                        </>
+                <EnhancedDataTable
+                  tableId="bom-inventory"
+                  preferences={tablePrefs}
+                  data={filteredItems}
+                  columns={inventoryColumns}
+                  getRowId={(item) => item.id}
+                  defaultColumnVisibility={{ ...ENGINEERING_COLUMN_VISIBILITY }}
+                  onRowClick={(item) => setHistoryItem(item)}
+                  getRowClassName={(item) => {
+                    const isLow = item.quantity < item.safeMin
+                    const isZero = item.quantity === 0
+                    return isZero
+                      ? 'bg-destructive/5 hover:bg-muted/40'
+                      : isLow
+                        ? 'bg-amber-50/35 hover:bg-muted/40 dark:bg-amber-950/15'
+                        : 'hover:bg-muted/40'
+                  }}
+                  toolbarLeft={
+                    <span className="text-[11px] text-muted-foreground">
+                      {t(
+                        'Drag column dividers to resize · double-click to reset',
+                        '拖拽表头分隔线可调列宽 · 双击分隔线恢复默认'
                       )}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredItems.map((item) => {
-                      const isLow = item.quantity < item.safeMin
-                      const isZero = item.quantity === 0
-                      const isOos = item.jlc.jlcStock === 0 && item.jlc.syncStatus !== 'pending'
-                      const ratio = Math.min(100, Math.round((item.quantity / Math.max(1, item.safeMin * 2)) * 100))
-                      return (
-                        <TableRow
-                          key={item.id}
-                          className={`cursor-pointer hover:bg-muted/40 ${
-                            isZero ? 'bg-destructive/5' : isLow ? 'bg-amber-50/35 dark:bg-amber-950/15' : ''
-                          }`}
-                          onClick={() => setHistoryItem(item)}
-                        >
-                          <TableCell
-                            className="group/copy cursor-copy p-0"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              void copyPartCode(item)
-                            }}
-                          >
-                            <button
-                              type="button"
-                              className="flex w-full cursor-copy items-center gap-1.5 rounded-sm px-2 py-2 text-left font-mono text-xs font-medium focus-visible:outline-2"
-                              aria-label={t(`Copy ${item.lcscCode}`, `复制料号 ${item.lcscCode}`)}
-                              title={t('Copy LCSC #', '复制料号')}
-                            >
-                              {item.lcscCode}
-                              {copyResult?.id === item.id ? (
-                                <Check size={13} className="text-emerald-600" />
-                              ) : (
-                                <Copy
-                                  aria-hidden="true"
-                                  size={13}
-                                  className="text-muted-foreground opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100"
-                                />
-                              )}
-                            </button>
-                          </TableCell>
-                          <TableCell className="max-w-[250px]">
-                            <div className="flex items-center gap-2">
-                              {item.imageUrl && (
-                                <img
-                                  src={item.imageUrl}
-                                  loading="lazy"
-                                  decoding="async"
-                                  alt=""
-                                  width={40}
-                                  height={40}
-                                  className="size-10 shrink-0 rounded-md border bg-white object-contain"
-                                  onError={(e) => {
-                                    e.currentTarget.hidden = true
-                                  }}
-                                />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium" title={item.mpn}>
-                                  {item.mpn}
-                                </div>
-                                <div className="truncate text-xs text-muted-foreground" title={item.name}>
-                                  {item.name}
-                                </div>
-                              </div>
-                            </div>
-                          </TableCell>
-
-                          {columnPreset === 'engineering' ? (
-                            <>
-                              <TableCell className="max-w-[108px]">
-                                <Badge variant="outline" className="max-w-full truncate" title={item.footprintName}>
-                                  {item.footprintName}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="max-w-[140px]">
-                                <div className="truncate text-xs font-medium" title={item.location}>
-                                  {item.location}
-                                </div>
-                                <div className="truncate text-[11px] text-muted-foreground">{item.ownerName}</div>
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                <div className="inline-flex items-center justify-end gap-1">
-                                  {(isZero || isLow) && (
-                                    <AlertTriangle
-                                      className={`size-3.5 shrink-0 ${
-                                        isZero ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'
-                                      }`}
-                                    />
-                                  )}
-                                  <span
-                                    className={
-                                      isZero
-                                        ? 'font-bold text-destructive'
-                                        : isLow
-                                          ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                          : 'font-medium'
-                                    }
-                                  >
-                                    {item.quantity}
-                                  </span>
-                                  <span className="text-xs text-muted-foreground">/ {item.safeMin}</span>
-                                </div>
-                                <div className="mt-1 ml-auto h-1 w-20 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                                  <div
-                                    className={`h-full rounded-full ${
-                                      isZero ? 'bg-destructive' : isLow ? 'bg-amber-500' : 'bg-foreground/50'
-                                    }`}
-                                    style={{ width: `${ratio}%` }}
-                                  />
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {item.ownerId === currentMember.id && (
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      onClick={(event) => {
-                                        event.stopPropagation()
-                                        setEditingId(item.id)
-                                      }}
-                                    >
-                                      {t('Adjust', '调整库存')}
-                                    </Button>
-                                  )}
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="xs"
-                                    className="text-muted-foreground hover:text-foreground"
-                                    title={t('Price history', '查看物料行情')}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setHistoryItem(item)
-                                    }}
-                                  >
-                                    <LineChart className="size-3.5" />
-                                    {t('Chart', '行情')}
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </>
-                          ) : (
-                            <>
-                              <TableCell className="text-right tabular-nums">
-                                <span
-                                  className={
-                                    isZero
-                                      ? 'font-bold text-destructive'
-                                      : isLow
-                                        ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                        : ''
-                                  }
-                                >
-                                  {item.quantity}
-                                </span>
-                                <span className="text-xs text-muted-foreground"> / {item.safeMin}</span>
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {item.jlc.syncStatus === 'pending' ? (
-                                  <span className="text-xs text-muted-foreground">{t('Pending', '待同步')}</span>
-                                ) : isOos ? (
-                                  <span className="font-medium text-destructive">{t('0 (OOS)', '0（缺货）')}</span>
-                                ) : (
-                                  item.jlc.jlcStock.toLocaleString()
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {item.jlc.syncStatus === 'pending' ? (
-                                  <span className="text-xs text-muted-foreground">-</span>
-                                ) : (
-                                  <div>
-                                    <div>
-                                      {item.jlc.currency === 'USD' ? '$' : '¥'}
-                                      {item.jlc.unitPrice >= 0.1
-                                        ? item.jlc.unitPrice.toFixed(3)
-                                        : item.jlc.unitPrice.toFixed(4)}
-                                    </div>
-                                    <div className="text-[11px] text-muted-foreground">
-                                      {t(`MOQ ${item.jlc.moq} (+${item.jlc.minIncrement})`, `${item.jlc.moq} 起（+${item.jlc.minIncrement}）`)}
-                                    </div>
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {item.jlc.syncStatus === 'synced' && (
-                                    <Badge variant="secondary">{t('Synced', '已同步')}</Badge>
-                                  )}
-                                  {item.jlc.syncStatus === 'stale' && (
-                                    <Badge variant="destructive">{t('OOS', 'JLC 缺货')}</Badge>
-                                  )}
-                                  {item.jlc.syncStatus === 'pending' && (
-                                    <Badge variant="outline">{t('Pending', '待抓取')}</Badge>
-                                  )}
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label={t('Price history', '查看物料行情')}
-                                    title={t('Price history', '查看物料行情')}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setHistoryItem(item)
-                                    }}
-                                  >
-                                    <LineChart className="size-3.5" />
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </>
-                          )}
-                        </TableRow>
-                      )
-                    })}
-                    {filteredItems.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                          {t('No matching parts in your stash.', '当前个人库存中没有匹配记录')}
-                          {query.trim().length >= 2 && (
-                            <Button size="sm" variant="link" onClick={() => onSearchCatalog(query.trim())}>
-                              {t('Search LCSC Catalog', '到元件目录查商城现货')}
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
+                    </span>
+                  }
+                  emptyState={
+                    <>
+                      {t('No matching parts in your stash.', '当前个人库存中没有匹配记录')}
+                      {query.trim().length >= 2 && (
+                        <Button size="sm" variant="link" onClick={() => onSearchCatalog(query.trim())}>
+                          {t('Search LCSC Catalog', '到元件目录查商城现货')}
+                        </Button>
+                      )}
+                    </>
+                  }
+                />
               </div>
             </>
           )}

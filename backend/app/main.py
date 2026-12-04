@@ -2359,6 +2359,48 @@ def update_procurement(
     return row_to_purchase_request(updated)
 
 
+class BatchDeleteProcurementRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=200)
+
+
+@app.post("/studio/api/procurement/batch-delete")
+def batch_delete_procurement(
+    payload: BatchDeleteProcurementRequest, member: dict = Depends(require_member)
+) -> dict:
+    clean_ids = list(
+        dict.fromkeys(x.strip() for x in payload.ids if isinstance(x, str) and x.strip())
+    )
+    if not clean_ids:
+        raise HTTPException(400, "请选择要删除的采购记录")
+    if len(clean_ids) > 200:
+        raise HTTPException(400, "单次最多批量删除 200 条采购记录")
+    placeholders = ",".join("?" for _ in clean_ids)
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            f"SELECT id, received_qty FROM purchase_requests WHERE operator_id = ? AND id IN ({placeholders})",
+            [member["id"], *clean_ids],
+        ).fetchall()
+        if not rows:
+            raise HTTPException(404, "未找到可删除的采购记录")
+        deletable_ids = [r["id"] for r in rows if not int(r["received_qty"] or 0)]
+        skipped_count = len(rows) - len(deletable_ids)
+        if not deletable_ids:
+            raise HTTPException(409, "已收货的采购行需要保留入库记录，无法删除")
+        del_placeholders = ",".join("?" for _ in deletable_ids)
+        conn.execute(
+            f"DELETE FROM purchase_requests WHERE operator_id = ? AND received_qty = 0 AND id IN ({del_placeholders})",
+            [member["id"], *deletable_ids],
+        )
+        conn.commit()
+    return {
+        "ok": True,
+        "deletedIds": deletable_ids,
+        "deletedCount": len(deletable_ids),
+        "skippedReceivedCount": skipped_count,
+    }
+
+
 @app.delete("/studio/api/procurement/{item_id}")
 def delete_procurement(
     item_id: str, member: dict = Depends(require_member)
