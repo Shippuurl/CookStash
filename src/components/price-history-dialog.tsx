@@ -130,14 +130,14 @@ export function PriceHistoryDialog({ lcscCode, partTitle, revision, loadPoints, 
 
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose() }}>
-      <SheetContent side="right" className="flex h-full w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+      <SheetContent side="right" className="flex h-full w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:w-[92vw] sm:max-w-4xl">
         <SheetHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:px-6 sm:py-5">
           <div className="flex items-center gap-3"><SheetTitle>物料行情</SheetTitle><Badge variant="secondary">立创商城</Badge></div>
           <SheetDescription className="break-words"><strong className="font-mono text-foreground">{lcscCode}</strong>
             {partTitle && partTitle !== lcscCode && ' · ' + partTitle}
           </SheetDescription>
         </SheetHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
+        <div className="@container min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
           <PartGallery key={lcscCode} code={lcscCode} revision={revision} />
           {failed ? (
             <div role="alert" className="flex flex-wrap items-center gap-3">
@@ -146,11 +146,11 @@ export function PriceHistoryDialog({ lcscCode, partTitle, revision, loadPoints, 
             </div>
           ) : points === null ? <p role="status" className="text-muted-foreground">正在加载行情…</p> : (
             <div className="flex flex-col gap-5">
-              <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+              <dl className="grid grid-cols-2 gap-2.5 @lg:grid-cols-4">
                 {stats.map(([name, value]) => (
-                  <div key={name} className="rounded-lg border px-3 py-3 sm:px-4">
-                    <dt className="text-xs text-muted-foreground">{name}</dt>
-                    <dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
+                  <div key={name} className="min-w-0 rounded-lg border px-3 py-3 sm:px-4">
+                    <dt className="text-xs leading-snug text-muted-foreground">{name}</dt>
+                    <dd className="mt-1 break-words text-base font-semibold tabular-nums sm:text-lg">{value}</dd>
                   </div>
                 ))}
               </dl>

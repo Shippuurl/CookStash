@@ -171,6 +171,7 @@ export function BoardsView({
   const [marketSubmitting, setMarketSubmitting] = useState(false)
   const [workspaceError, setWorkspaceError] = useState('')
   const [workspaceNotice, setWorkspaceNotice] = useState('')
+  const [workspaceNoticeTarget, setWorkspaceNoticeTarget] = useState<'procurement' | 'market' | null>(null)
   const [gridFilter, setGridFilter] = useState<'all' | 'shortage' | 'ok'>('all')
   const [confirmDiscardTarget, setConfirmDiscardTarget] = useState<'editor' | 'workspace' | null>(null)
   const [confirmForceBuildOpen, setConfirmForceBuildOpen] = useState(false)
@@ -376,6 +377,7 @@ export function BoardsView({
     setAllowNegative(false)
     setWorkspaceError('')
     setWorkspaceNotice('')
+    setWorkspaceNoticeTarget(null)
     setGridFilter('all')
   }
 
@@ -461,11 +463,15 @@ export function BoardsView({
     setBuildSubmitting(true)
     setWorkspaceError('')
     setWorkspaceNotice('')
+    setWorkspaceNoticeTarget(null)
     try {
       await onRecordBuild(selectedBoard.id, plannedQty, buildNote.trim(), allowNegative)
-      setWorkspaceNotice(
+      const msg = t(
+        `Recorded build of ${plannedQty}x "${selectedBoard.name}"; BOM stock deducted.`,
         `已记录「${selectedBoard.name}」出板 ${plannedQty} 套，对应 BOM 库存已自动扣减。`
       )
+      setWorkspaceNotice(msg)
+      toast.success(msg)
       setBuildNote('')
     } catch (err) {
       let msg = err instanceof Error ? err.message : String(err)
@@ -476,6 +482,7 @@ export function BoardsView({
         // plain error text
       }
       setWorkspaceError(msg)
+      toast.error(msg)
     } finally {
       setBuildSubmitting(false)
     }
@@ -486,6 +493,7 @@ export function BoardsView({
     setExportSubmitting(true)
     setWorkspaceError('')
     setWorkspaceNotice('')
+    setWorkspaceNoticeTarget(null)
     try {
       const res = await onExportShortage(
         selectedBoard.id,
@@ -493,14 +501,32 @@ export function BoardsView({
         buildNote.trim() || `按 ${plannedQty} 套计划出板导出缺料`
       )
       if (res.totalShortageItems === 0) {
-        setWorkspaceNotice(`按 ${plannedQty} 套核算全部物料齐套，无需导出缺料。`)
-      } else {
-        setWorkspaceNotice(
-          `已导出 ${res.totalShortageItems} 项缺料到「待确认采购」（新增 ${res.added} 项，更新 ${res.updated} 项）。`
+        const msg = t(
+          `All parts are in stock for ${plannedQty}x; nothing exported.`,
+          `按 ${plannedQty} 套核算全部物料齐套，无需导出缺料。`
         )
+        setWorkspaceNotice(msg)
+        toast.info(msg)
+      } else {
+        const msg = t(
+          `Exported ${res.totalShortageItems} shortages to Procurement (+${res.added} new, ${res.updated} updated).`,
+          `已成功导出 ${res.totalShortageItems} 项缺料到「待确认采购」（新增 ${res.added} 项，更新 ${res.updated} 项）。`
+        )
+        setWorkspaceNotice(msg)
+        setWorkspaceNoticeTarget('procurement')
+        toast.success(msg, {
+          durationMs: 7000,
+          actionLabel: t('Go to Procurement', '前往待确认采购'),
+          onAction: () => {
+            setSelectedBoardId(null)
+            onNavigate('procurement')
+          },
+        })
       }
     } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setWorkspaceError(msg)
+      toast.error(msg)
     } finally {
       setExportSubmitting(false)
     }
@@ -511,6 +537,7 @@ export function BoardsView({
     setMarketSubmitting(true)
     setWorkspaceError('')
     setWorkspaceNotice('')
+    setWorkspaceNoticeTarget(null)
     try {
       const res = await onPublishToMarket({
         boardId: selectedBoard.id,
@@ -521,11 +548,24 @@ export function BoardsView({
       const skipped = res.skippedInvalidCodes?.length
         ? `（已跳过 ${res.skippedInvalidCodes.length} 项非立创目录料号）`
         : ''
-      setWorkspaceNotice(
+      const msg = t(
+        `Posted ${res.itemCount} shortage items to Stash Market (matched ${res.matchedChefsCount} stashes).`,
         `已发布 ${res.itemCount} 项缺料到料场${skipped}，匹配到 ${res.matchedChefsCount} 位料理人。`
       )
+      setWorkspaceNotice(msg)
+      setWorkspaceNoticeTarget('market')
+      toast.success(msg, {
+        durationMs: 7000,
+        actionLabel: t('Go to Market', '去料场查看'),
+        onAction: () => {
+          setSelectedBoardId(null)
+          onNavigate('market')
+        },
+      })
     } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setWorkspaceError(msg)
+      toast.error(msg)
     } finally {
       setMarketSubmitting(false)
     }
@@ -576,6 +616,7 @@ export function BoardsView({
                 skipInvalid: true,
               })
             }
+            onNavigate={onNavigate}
           />
           <Dialog open={createOpen} onOpenChange={setCreateOpen}>
             <DialogTrigger render={<Button size="sm" />}>
@@ -1197,6 +1238,42 @@ export function BoardsView({
                     </div>
                   </div>
 
+                  {workspaceNotice && (
+                    <div
+                      role="status"
+                      className="space-y-2 rounded-lg border border-emerald-500/45 bg-emerald-50/80 px-3 py-2.5 text-xs text-emerald-900 dark:bg-emerald-950/35 dark:text-emerald-200"
+                    >
+                      <div className="flex items-start gap-1.5 font-medium">
+                        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span>{workspaceNotice}</span>
+                      </div>
+                      {workspaceNoticeTarget && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="w-full"
+                          onClick={() => {
+                            setSelectedBoardId(null)
+                            onNavigate(workspaceNoticeTarget)
+                          }}
+                        >
+                          {workspaceNoticeTarget === 'procurement'
+                            ? t('Go to Procurement Now', '立即前往「待确认采购」')
+                            : t('Go to Stash Market', '立即前往「料场」查看')}
+                          <ArrowRight className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {workspaceError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-red-500/40 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:bg-red-950/35 dark:text-red-300"
+                    >
+                      {workspaceError}
+                    </div>
+                  )}
+
                   <div className="space-y-2.5 rounded-lg border bg-background p-3.5">
                     <div className="text-xs font-medium">{t('Record Build & Deduct Stock', '手动记录出板 · 自动扣库存')}</div>
                     <Input
@@ -1267,17 +1344,6 @@ export function BoardsView({
                           : t(`Record Build (${plannedQty}x)`, `确认出板 ${plannedQty} 套并扣减库存`)}
                     </Button>
                   </div>
-
-                  {workspaceNotice && (
-                    <div className="rounded-lg border border-emerald-500/40 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
-                      {workspaceNotice}
-                    </div>
-                  )}
-                  {workspaceError && (
-                    <div className="rounded-lg border border-red-500/40 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:bg-red-950/35 dark:text-red-300">
-                      {workspaceError}
-                    </div>
-                  )}
 
                   {selectedBoard.recentBuilds && selectedBoard.recentBuilds.length > 0 && (
                     <div className="space-y-1.5 border-t pt-3">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ArrowRight, CheckCircle2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -6,18 +7,20 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useI18n } from '@/lib/i18n'
-import type { BoardDesignItem, BomVersion, MaterialPlanLine, PublishDemandResult } from '@/types/studio'
+import { toast } from '@/lib/toast'
+import type { BoardDesignItem, BomVersion, MaterialPlanLine, NavSection, PublishDemandResult } from '@/types/studio'
 
 interface PlanProps {
   boards: BoardDesignItem[]
   amounts: Record<string, number>
   onChangeAmount: (boardId: string, qty: number) => void
   onPreview: (selection: Record<string, number>) => Promise<MaterialPlanLine[]>
-  onExport: (selection: Record<string, number>) => Promise<{ totalShortageItems: number }>
+  onExport: (selection: Record<string, number>) => Promise<{ totalShortageItems: number; added?: number; updated?: number }>
   onPublishToMarket?: (
     selection: Record<string, number>,
     shortageCount: number
   ) => Promise<PublishDemandResult>
+  onNavigate?: (section: NavSection) => void
 }
 
 export function MaterialPlanDialog({
@@ -27,12 +30,15 @@ export function MaterialPlanDialog({
   onPreview,
   onExport,
   onPublishToMarket,
+  onNavigate,
 }: PlanProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [lines, setLines] = useState<MaterialPlanLine[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [noticeTarget, setNoticeTarget] = useState<'procurement' | 'market' | null>(null)
+  const [isError, setIsError] = useState(false)
 
   const selectedBoardsCount = boards.filter((b) => (amounts[b.id] ?? 0) > 0).length
   const totalSelectedUnits = boards.reduce((sum, b) => sum + Math.max(0, amounts[b.id] ?? 0), 0)
@@ -40,6 +46,8 @@ export function MaterialPlanDialog({
   async function calculate(exporting: boolean) {
     setBusy(true)
     setMessage('')
+    setNoticeTarget(null)
+    setIsError(false)
     const selection: Record<string, number> = {}
     for (const board of boards) {
       if ((amounts[board.id] ?? 0) > 0) selection[board.id] = amounts[board.id]
@@ -52,17 +60,36 @@ export function MaterialPlanDialog({
     try {
       if (exporting) {
         const result = await onExport(selection)
-        setMessage(
-          t(
-            `Exported ${result.totalShortageItems} shortages to Procurement.`,
-            `已导出到待确认采购，缺料 ${result.totalShortageItems} 项。`
-          )
+        const msg = t(
+          `Exported ${result.totalShortageItems} shortages to Procurement.`,
+          `已成功导出 ${result.totalShortageItems} 项缺料到「待确认采购」${
+            result.added !== undefined
+              ? `（新增 ${result.added} 项，更新 ${result.updated ?? 0} 项）`
+              : ''
+          }。`
         )
+        setMessage(msg)
+        setNoticeTarget(result.totalShortageItems > 0 ? 'procurement' : null)
+        if (result.totalShortageItems > 0) {
+          toast.success(msg, {
+            durationMs: 7000,
+            actionLabel: t('Go to Procurement', '前往待确认采购'),
+            onAction: () => {
+              setOpen(false)
+              onNavigate?.('procurement')
+            },
+          })
+        } else {
+          toast.info(msg)
+        }
       } else {
         setLines(await onPreview(selection))
       }
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setMessage(msg)
+      setIsError(true)
+      toast.error(msg)
     } finally {
       setBusy(false)
     }
@@ -73,6 +100,8 @@ export function MaterialPlanDialog({
       void calculate(false)
     } else if (!open) {
       setMessage('')
+      setNoticeTarget(null)
+      setIsError(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -169,17 +198,30 @@ export function MaterialPlanDialog({
                 }
                 setBusy(true)
                 setMessage('')
+                setNoticeTarget(null)
+                setIsError(false)
                 try {
                   const res = await onPublishToMarket(selection, shortLines.length)
                   const skipped = res.skippedInvalidCodes?.length ?? 0
-                  setMessage(
-                    t(
-                      `Posted ${res.itemCount} items to Stash Market${skipped ? ` (skipped ${skipped} non-LCSC)` : ''} · matched ${res.matchedChefsCount} stashes.`,
-                      `已发布 ${res.itemCount} 项缺料到料场${skipped ? `（跳过 ${skipped} 项非立创目录料号）` : ''}，匹配到 ${res.matchedChefsCount} 位料理人。`
-                    )
+                  const msg = t(
+                    `Posted ${res.itemCount} items to Stash Market${skipped ? ` (skipped ${skipped} non-LCSC)` : ''} · matched ${res.matchedChefsCount} stashes.`,
+                    `已发布 ${res.itemCount} 项缺料到料场${skipped ? `（跳过 ${skipped} 项非立创目录料号）` : ''}，匹配到 ${res.matchedChefsCount} 位料理人。`
                   )
+                  setMessage(msg)
+                  setNoticeTarget('market')
+                  toast.success(msg, {
+                    durationMs: 7000,
+                    actionLabel: t('Go to Market', '去料场查看'),
+                    onAction: () => {
+                      setOpen(false)
+                      onNavigate?.('market')
+                    },
+                  })
                 } catch (err) {
-                  setMessage(err instanceof Error ? err.message : String(err))
+                  const msg = err instanceof Error ? err.message : String(err)
+                  setMessage(msg)
+                  setIsError(true)
+                  toast.error(msg)
                 } finally {
                   setBusy(false)
                 }
@@ -190,7 +232,37 @@ export function MaterialPlanDialog({
           )}
         </div>
       </>}
-      {message && <p role="status" className="text-sm">{message}</p>}
+      {message && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+            isError
+              ? 'border-red-500/40 bg-red-50/80 text-red-700 dark:bg-red-950/35 dark:text-red-300'
+              : 'border-emerald-500/40 bg-emerald-50/75 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 font-medium">
+            {!isError && <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+            {message}
+          </span>
+          {!isError && noticeTarget && onNavigate && (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              onClick={() => {
+                setOpen(false)
+                onNavigate(noticeTarget)
+              }}
+            >
+              {noticeTarget === 'procurement'
+                ? t('Go to Procurement', '前往「待确认采购」')
+                : t('Go to Stash Market', '去料场查看')}
+              <ArrowRight className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      )}
     </DialogContent>
   </Dialog>
 }

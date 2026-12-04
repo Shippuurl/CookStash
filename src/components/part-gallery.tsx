@@ -29,27 +29,30 @@ export function PartGallery({ code, revision }: { code: string; revision: string
     return () => abort.abort()
   }, [code, attempt, revision])
   const image = part?.images[index]
-  return <section aria-label="商品图" className="mb-4 flex flex-wrap items-center gap-4 rounded-lg border p-3">
+  return <section aria-label="商品图" className="mb-4 flex flex-wrap items-start gap-4 rounded-lg border p-3.5 sm:p-4">
     {image && broken !== index
-      ? <a href={image} target="_blank" rel="noreferrer" aria-label={'查看 ' + code + ' 原图'}>
+      ? <a href={image} target="_blank" rel="noreferrer" aria-label={'查看 ' + code + ' 原图'}
+          className="block shrink-0 rounded-md border bg-white p-1">
           <img src={image} alt={code + ' 商品图 ' + (index + 1)} onError={() => setBroken(index)}
-            className="h-32 w-44 rounded-md bg-white object-contain sm:h-40 sm:w-56" />
+            className="h-32 w-40 rounded object-contain sm:h-40 sm:w-52" />
         </a>
-      : <p className="text-xs text-muted-foreground">{failed || broken === index ? '商品图暂时无法加载' : part ? '商城暂无商品图' : '正在加载商品图…'}</p>}
-    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      : <div className="flex h-32 w-40 shrink-0 items-center justify-center rounded-md border border-dashed px-3 text-center text-xs text-muted-foreground sm:h-40 sm:w-52">
+          {failed || broken === index ? '商品图暂时无法加载' : part ? '商城暂无商品图' : '正在加载商品图…'}
+        </div>}
+    <div className="flex min-w-0 flex-1 basis-[240px] flex-col gap-2">
       {part?.model && <span className="break-all font-medium">{part.model}</span>}
       <span className="text-xs text-muted-foreground">{[part?.manufacturer, part?.package, part?.subcategory].filter(Boolean).join(' · ')}</span>
       {part?.description && <p className="text-sm">{part.description}</p>}
       {part?.quote && <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums">
-        <span>商城现货 {part.quote.stock.toLocaleString('zh-CN')} 件</span>
-        {part.smtStock != null && <span>SMT 库存 {part.smtStock.toLocaleString('zh-CN')} 件</span>}
+        <span className="whitespace-nowrap">商城现货 {part.quote.stock.toLocaleString('zh-CN')} 件</span>
+        {part.smtStock != null && <span className="whitespace-nowrap">SMT 库存 {part.smtStock.toLocaleString('zh-CN')} 件</span>}
       </div>}
       {part?.quote && part.quote.tiers.length > 0 && <div>
         <p className="mb-1 text-xs text-muted-foreground">立创国际商城阶梯价（{part.quote.currency}/件） · {part.quote.updatedAt}</p>
-        <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
-          {part.quote.tiers.map(tier => <div key={tier.qty}>
+        <dl className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm tabular-nums">
+          {part.quote.tiers.map(tier => <div key={tier.qty} className="whitespace-nowrap">
             <dt className="text-xs text-muted-foreground">{tier.qty.toLocaleString('zh-CN')}+ 件</dt>
-            <dd>{tier.price}</dd>
+            <dd className="font-medium">{tier.price}</dd>
           </div>)}
         </dl>
       </div>}
