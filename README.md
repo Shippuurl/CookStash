@@ -147,7 +147,7 @@ python -m unittest discover -s backend/tests -v
 
 - 交流反馈 / 分享你的自建料场节点：加入 [Discord 社区](https://discord.gg/9sFZJmADVv) 或提交 [GitHub Issue](https://github.com/Shippuurl/CookStash/issues)
 - 更多硬件与软件折腾笔记：访问作者博客 [blog.kervein.club](https://blog.kervein.club/)
-- 如果 CookStash 帮你在焊台前省下了不少时间，欢迎点亮右上角 **Star**，或通过下方**爱发电 / 微信**请作者喝杯咖啡（自愿打赏，量力而行）：
+- 如果 CookStash 帮你在焊台前省下了不少时间，欢迎点亮右上角 **Star**
 
 <table>
   <tr>
